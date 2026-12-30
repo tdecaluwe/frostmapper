@@ -10,8 +10,8 @@ import TileState from 'ol/TileState.js'
 import {get as getProjection} from 'ol/proj.js'
 import {register} from 'ol/proj/proj4.js'
 import proj4 from 'proj4'
-import {planReprojection,reprojectTile} from '../src/map/layers/reprojection-budget.js?v=warp-tile-test'
-import {WarpTile,meetsTriangle} from '../src/map/reprojection/warp-tile.js?v=warp-tile-v2'
+import {planReprojection,reprojectTile} from '../src/map/layers/reprojection-budget.js?v=stored-tiles-v1'
+import {WarpTile,meetsTriangle} from '../src/map/reprojection/warp-tile.js?v=stored-tiles-v1'
 
 proj4.defs('EPSG:3031','+proj=stere +lat_0=-90 +lat_ts=-71 +lon_0=0 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs')
 register(proj4)

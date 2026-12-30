@@ -1,28 +1,27 @@
 // Offline start and offline tiles. Every request of the app goes through one
-// loader (src/offline/loader-core.js): local storage and the network race, by
-// rules instead of timers, within budgets of requests in flight. See that file
-// for the rules; this one wires up the sources.
+// loader (src/offline/loader-core.js): local storage first, the network for
+// what it lacks, within budgets of requests in flight. See that file for the
+// rules; this one wires up the sources.
 //
 // - The app's files (code, styles, bundled data, the pinned library modules
 //   and the OpenLayers stylesheet): Cache Storage ('frostmapper-app-v2'),
-//   stored as they come from the network. Of each same-origin file the
-//   newest two versions are kept: a page still running the previous version
-//   (pool jobs are swapped in it, not the page, src/workers/hot-swap.js) can
-//   load its files while the next one is stored.
+//   stored as they come from the network. A newer index page is used only once
+//   all files of its version are stored (src/offline/app-update.js), so a start
+//   never waits for the network when a complete version is on the device.
 // - Map tiles: the offline tiles in IndexedDB ('frostmapper-offline', filled
 //   by explicit downloads from the storage overview, src/offline/tile-store.js),
 //   else the network. Viewing alone does not store tiles.
 //
-// Nothing here waits for storage: a storage that does not answer fills its
-// slots and requests go to the network. Writes do not keep this worker alive,
+// Nothing here waits long for storage: requests to one that does not answer
+// go to the network. Writes do not keep this worker alive,
 // so they cannot keep an update of it waiting (a waiting worker activates only
 // once the active one has no unfinished work); a write cut short is made again
 // on a later start. Every other cache is deleted on activation, in the
 // background.
 //
-// The loader is imported with a version tag: change the tag when it changes,
+// The scripts are imported with a version tag: change the tag when one changes,
 // so this file changes too and browsers install the new worker.
-importScripts('./src/offline/loader-core.js?v=loader-v3')
+importScripts('./src/offline/loader-core.js?v=storage-first-v1','./src/offline/app-update.js?v=storage-first-v1')
 const {createLoader,PRIORITY}=self.FrostLoader
 
 const APP_CACHE='frostmapper-app-v2',TILE_DB='frostmapper-offline'
@@ -84,13 +83,8 @@ const appStore={
   return (await cache.match(key))??(anyVersion?await cache.match(key,{ignoreSearch:true}):undefined)??null
  },
  async write(key,response){
-  const cache=await openApp(),request=new Request(key),url=new URL(key)
-  if(own(url)){
-   // Other versions of the file, oldest first (keys are in storage order): all but the newest go.
-   const others=(await cache.keys(request,{ignoreSearch:true})).filter(old=>old.url!==request.url&&new URL(old.url).pathname===url.pathname)
-   for(const old of others.slice(0,-1))await cache.delete(old)
-  }
-  await cache.put(request,response)
+  if(key===scope.href){updater.offer(response);return}
+  await (await openApp()).put(key,response)
  }
 }
 let tileDatabase=null
@@ -113,13 +107,29 @@ const tileStore={
 }
 // A navigation request cannot be fetched again with options: its URL is.
 // `cache` is the loader's cache mode ('force-cache': the HTTP cache answers if it can).
+// Offline the HTTP cache is asked without a way to the network where the
+// browser allows that (same-origin files); for the library modules, missing
+// from storage only if something went wrong, it may lead there.
 const fetchSource=(request,{signal,cache})=>{
+ if(cache&&!online()){const url=typeof request==='string'?request:request.url;if(new URL(url).origin===scope.origin)return fetch(url,{signal,cache:'only-if-cached',mode:'same-origin',credentials:'same-origin'})}
  const options=cache?{signal,cache}:{signal}
  return typeof request==='string'||request.mode==='navigate'?fetch(typeof request==='string'?request:request.url,{credentials:'same-origin',...options}):fetch(request,options)
 }
-// False only when the device is certainly offline.
-const online=()=>self.navigator.onLine!==false
+// False only when the device is certainly offline: by this worker's own
+// navigator.onLine or by what a page reports of its (src/offline/register.js),
+// as a worker's may lag behind.
+let pageOnline=null
+const online=()=>self.navigator.onLine!==false&&pageOnline!==false
+self.addEventListener('online',()=>{pageOnline=null})
+// A worker started again under an open page asks for it.
+self.clients.matchAll().then(pages=>pages.forEach(page=>page.postMessage({type:'report-online'}))).catch(()=>{})
 const loader=createLoader({stores:{app:appStore,tiles:tileStore},fetch:fetchSource,online,log:(...args)=>console.warn(...args)})
+const updater=self.FrostAppUpdate.createUpdater({index:scope.href,accepts:cacheable,open:openApp,log:(...args)=>console.warn(...args),
+ fetch:(url,{fresh}={})=>online()?fetch(url,{credentials:'same-origin',signal:AbortSignal.timeout(60000),...fresh?{cache:'no-cache'}:{},...url.endsWith('.css')&&new URL(url).origin!==scope.origin?{mode:'no-cors'}:{}}):Promise.reject(new TypeError('offline'))})
+// How long storage may take before the network is asked too. App files: a start
+// makes many requests one after another, and the HTTP cache is a second local
+// copy. Tiles: storage is all there is to a tile on a weak connection.
+const APP_PATIENCE=400,TILE_PATIENCE=2000
 
 // Priorities: what the next frame needs first, then tiles, then the rest.
 const BLOCKING=new Set(['document','script','style','worker','sharedworker','font','manifest'])
@@ -135,28 +145,32 @@ self.addEventListener('fetch',event=>{
  if(request.destination==='image'&&url.searchParams.get('frostmapper-preview')==='1')return direct()
  if(url.hostname==='tiles.mapterhorn.com'&&url.searchParams.get('frostmapper-route-stream')==='1')return direct()
  if(tileHost(url)){
-  event.respondWith(loader.load({key:request.url,request,backend:'tiles',versioned:true,priority:PRIORITY.FRAME_VISUAL,store:false}))
+  event.respondWith(loader.load({key:request.url,request,backend:'tiles',versioned:true,priority:PRIORITY.FRAME_VISUAL,store:false,patience:TILE_PATIENCE,newestFirst:true,signal:request.signal}))
   return
  }
  if(!cacheable(url))return direct()
  if(request.mode==='navigate'){
+  // A new page: what an earlier one reported may be out of date.
+  pageOnline=null
+  // In place of the only page (a reload, the app opened again): what that one
+  // still waits for would keep the network busy, on a weak connection for a minute.
+  self.clients.matchAll({type:'window',includeUncontrolled:true}).then(pages=>{if(pages.length<=1)loader.giveUpAll('tiles')}).catch(()=>{})
   const navigation={fetch:Date.now()};timings.navigations=[navigation,...timings.navigations].slice(0,5);step('navigation')
-  const answer=loader.load({key:scope.href,request,priority:PRIORITY.FRAME,race:true})
+  const answer=loader.load({key:scope.href,request,priority:PRIORITY.FRAME,race:true,preferStorage:true})
   answer.then(()=>{navigation.cached=Date.now();step('answered')},()=>step('failed'))
   event.respondWith(answer)
   return
  }
- // App files: Cache Storage races the network from the start. A versioned file
- // races the HTTP cache instead ('force-cache'): two local copies, and the
- // network behind the second only when the browser has evicted it.
- const fixed=versioned(url)
- event.respondWith(loader.load({key:keyOf(url),request,versioned:fixed,priority:priorityOf(request),race:true,networkCache:fixed?'force-cache':null}))
+ // App files. The index page also comes here when read as data (src/workers/hot-swap.js).
+ const fixed=versioned(url),key=keyOf(url)
+ event.respondWith(loader.load({key,request,versioned:fixed,priority:priorityOf(request),race:!fixed,preferStorage:key===scope.href,...fixed?{patience:APP_PATIENCE,networkCache:'force-cache'}:{}}))
 })
 
 // The page reports the files it loaded before this worker controlled it:
 // stored when missing, in the background.
 self.addEventListener('message',event=>{
  if(event.data?.type==='startup-timings'){event.ports[0]?.postMessage({...timings,loader:loader.state()});return}
+ if(event.data?.type==='online'){pageOnline=event.data.online;return}
  if(event.data?.type!=='precache'||!Array.isArray(event.data.urls))return
  for(const href of event.data.urls){
   let url;try{url=new URL(href)}catch{continue}

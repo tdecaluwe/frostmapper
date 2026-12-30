@@ -4,8 +4,9 @@ import TileState from 'ol/TileState.js'
 import {inView} from 'ol/layer/Layer.js'
 import {getUid} from 'ol/util.js'
 import {getKeyZXY} from 'ol/tilecoord.js'
-import {buffer,getWidth,intersects} from 'ol/extent.js'
+import {buffer,getCenter,getWidth,intersects} from 'ol/extent.js'
 import {equivalent,transformExtent} from 'ol/proj.js'
+import {TileStore} from '../../offline/tile-store.js?v=loader-v1'
 
 // Tiles hidden under opaque layers are neither requested, decoded nor drawn.
 // This is a rendering concern only: offline downloads store every tile of
@@ -32,7 +33,10 @@ import {equivalent,transformExtent} from 'ol/proj.js'
 // loaded (or in flight) is kept and drawn until the layer above is ready, so
 // the area never goes blank; one not yet requested waits. The upper tile
 // settling (loaded, or failed: then it no longer covers) re-renders the map,
-// and the lower tile is skipped or requested then. Hiding the layer above,
+// and the lower tile is skipped or requested then. When the upper tile
+// takes longer than PENDING_MS (a weak connection: OVERDUE), a lower tile stored
+// on the device is shown meanwhile; others still wait, as fetching them too
+// would only slow the connection down further. Hiding the layer above,
 // lowering its opacity or panning off its border makes every tile OPEN again
 // at the next frame; tiles still in the renderer's cache are drawn at once,
 // others are requested.
@@ -41,13 +45,23 @@ import {equivalent,transformExtent} from 'ol/proj.js'
 // 10.6.1: enqueueTiles skips a null tile, renderFrame draws tilesByZ only).
 // It works in any view projection: tiles are those of the view's grid, and a
 // reprojected (band) tile skipped here never requests its source tiles.
-export const OPEN=0,PENDING=1,COVERED=2
+export const OPEN=0,PENDING=1,COVERED=2,OVERDUE=3
 
 /** Whether occlusion is on (the app turns it off with ?occlusion=0). */
 export const tileOcclusion={enabled:true}
 
 // Beyond this many upper tiles per lower tile, do not look (keep it).
 const MAX_OCCLUDER_TILES=16
+/** How long a loading layer or tile holds back stored tiles below it. */
+export const PENDING_MS=1000
+const pendingSince=new WeakMap()
+// PENDING or OVERDUE, by how long `item` (a tile or a layer) has been waited
+// for. `map` is rendered again when its time is up.
+function waiting(item,map){
+ let since=pendingSince.get(item)
+ if(since===undefined){pendingSince.set(item,since=performance.now());setTimeout(()=>map?.render(),PENDING_MS+10)}
+ return performance.now()-since<PENDING_MS?PENDING:OVERDUE
+}
 
 /** A canvas tile renderer that skips tiles hidden under the layers above. */
 export class OccludableTileLayerRenderer extends CanvasTileLayerRenderer{
@@ -56,14 +70,15 @@ export class OccludableTileLayerRenderer extends CanvasTileLayerRenderer{
   const state=this.occlusion(z,x,y,frameState)
   if(state===OPEN)return super.getTile(z,x,y,frameState)
   if(state===COVERED){this.occludedTiles=(this.occludedTiles??0)+1;return null}
-  // PENDING: keep a tile that is loaded or on its way; hold back a new one.
+  if(state===OVERDUE&&storedTile(this.getLayer(),z,x,y,frameState.viewState.projection))return super.getTile(z,x,y,frameState)
+  // Keep a tile that is loaded or on its way; hold back a new one.
   const tileState=cachedTile(this,z,x,y)?.getState()
   if(tileState===TileState.LOADED||tileState===TileState.LOADING)return super.getTile(z,x,y,frameState)
   this.deferredTiles=(this.deferredTiles??0)+1
   return null
  }
  /** How the layers above cover tile [z,x,y] of this layer's view grid in
-  * this frame: OPEN, PENDING or COVERED. */
+  * this frame: OPEN, PENDING, OVERDUE or COVERED. */
  occlusion(z,x,y,frameState){
   const states=frameState?.layerStatesArray,layer=this.getLayer()
   const index=states?states.findIndex(state=>state.layer===layer):-1
@@ -73,7 +88,7 @@ export class OccludableTileLayerRenderer extends CanvasTileLayerRenderer{
   for(let i=index+1;i<states.length;i++){
    const state=states[i].layer.occlusionOf?.(extent,frameState,states[i])??OPEN
    if(state===COVERED)return COVERED
-   if(state===PENDING)result=PENDING
+   if(state===PENDING||state===OVERDUE&&result===OPEN)result=state
   }
   return result
  }
@@ -87,10 +102,10 @@ export function Occludable(Base){
   createRenderer(){return new OccludableTileLayerRenderer(this,{cacheSize:this.getCacheSize()})}
 
   /** How this layer, as drawn in `frameState` (its `layerState`), covers
-   * `extent` (view projection): OPEN, PENDING or COVERED. */
+   * `extent` (view projection): OPEN, PENDING, OVERDUE or COVERED. */
   occlusionOf(extent,frameState,layerState){
    // About to be shown, its border still loading: it may cover anything.
-   if(this.get('coverageLoading'))return PENDING
+   if(this.get('coverageLoading'))return waiting(this,this.getMapInternal())
    const coverage=this.get('tileCoverage'),source=this.getSource(),viewState=frameState.viewState
    if(!coverage||!layerState.visible||layerState.opacity<1||!inView(layerState,viewState)||source?.getState()!=='ready')return OPEN
    if(layerState.extent&&!intersects(layerState.extent,extent))return OPEN
@@ -101,18 +116,52 @@ export function Occludable(Base){
    const range=grid.getTileRangeForExtentAndZ(buffer(extent,-1e-9*getWidth(extent)),z)
    if(range.getWidth()*range.getHeight()>MAX_OCCLUDER_TILES)return OPEN
    const renderer=this.getRenderer(),uid=getUid(renderer)
-   let pending=false
+   let pending=false,overdue=false
    for(let x=range.minX;x<=range.maxX;x++)for(let y=range.minY;y<=range.maxY;y++){
     const tile=cachedTile(renderer,z,x,y),state=tile?.getState()
-    if(!tile||state===TileState.IDLE||state===TileState.LOADING){pending=true;continue}
+    if(!tile){pending=true;continue}
+    if(state===TileState.IDLE||state===TileState.LOADING){if(waiting(tile,this.getMapInternal())===OVERDUE)overdue=true;else pending=true;continue}
     if(state!==TileState.LOADED||!isOpaqueImage(renderer.getTileImage(tile)))return OPEN
     if(tile.inTransition(uid))pending=true
    }
-   return pending?PENDING:COVERED
+   return pending?PENDING:overdue?OVERDUE:COVERED
   }
  }
 }
 export const OccludableTileLayer=Occludable(TileLayer)
+
+// Whether tile [z,x,y] of the layer's view grid is stored for offline use
+// (src/offline/tile-store.js). The answer comes later (false until then, and the
+// map is rendered again when it is yes). In another projection: whether the
+// source tile at its centre is, at about its resolution.
+const NOT_STORED_MS=10000
+const lookups=new Map()
+function storedTile(layer,z,x,y,projection){
+ const source=layer.getSource(),own=source.getProjection(),id=layer.get('storageId')??layer.get('storageLabel'),url=source.getTileUrlFunction?.()
+ if(!id||!url||!own)return false
+ let coords
+ if(equivalent(projection,own))coords=[source.getTileCoordForTileUrlFunction([z,x,y],projection)]
+ else try{
+  const extent=transformExtent(source.getTileGridForProjection(projection).getTileCoordExtent([z,x,y]),projection,own,8),grid=source.getTileGrid()
+  const level=grid.getZForResolution(getWidth(extent)/256)
+  coords=[level,level-1,level+1].filter(z=>z>=grid.getMinZoom()&&z<=grid.getMaxZoom()).map(z=>grid.getTileCoordForCoordAndZ(getCenter(extent),z))
+ }catch{return false}
+ let stored=false
+ for(const coord of coords){
+  const href=coord&&url(coord,1,own);if(!href)continue
+  const key=`${id}\n${href}`
+  if(!lookups.has(key)){
+   if(lookups.size>5000)lookups.clear()
+   lookups.set(key,false)
+   TileStore.of(id).hasFile(href).catch(()=>false).then(found=>{
+    if(found){lookups.set(key,true);layer.getMapInternal()?.render()}
+    else setTimeout(()=>lookups.delete(key),NOT_STORED_MS)
+   })
+  }
+  stored||=lookups.get(key)
+ }
+ return stored
+}
 
 const opacity=new WeakMap()
 let scratch=null

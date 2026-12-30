@@ -5,7 +5,7 @@ import {ERROR_THRESHOLD} from 'ol/reproj/common.js'
 import {calculateSourceExtentResolution} from 'ol/reproj.js'
 import {equivalent,getTransform} from 'ol/proj.js'
 import {createEmpty,extend,extendCoordinate,getArea,getIntersection,getWidth,wrapAndSliceX} from 'ol/extent.js'
-import {WarpTile,meetsTriangle} from '../reprojection/warp-tile.js?v=warp-tile-v2'
+import {WarpTile,meetsTriangle} from '../reprojection/warp-tile.js?v=stored-tiles-v1'
 
 // Limit decoded source-image load: the source tiles of a reprojected tile may
 // cover at most 32× its output area, in source pixels. Ordinary 3×3 source tiles

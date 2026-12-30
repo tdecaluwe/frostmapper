@@ -1,30 +1,29 @@
 // The loader of the service worker (sw.js): answers each request from local
-// storage or the network, whichever answers first, with no timers.
+// storage when that has the file, else from the network.
 //
-// - Unversioned files (the index page, data): storage and network at once; the
+// - Files that never change (a ?v= tag, pinned CDN URLs, offline map tiles):
+//   storage alone is asked. The network follows when storage does not have the
+//   file, or when it has not answered within `patience` ms: a storage can stop
+//   answering at all, which must not hold the start. From then on (`stuck`)
+//   requests ask the network at once, until a read of that storage finishes.
+//   A healthy start therefore makes no network request for them, which on a
+//   weak connection would only delay the requests that matter, and without a
+//   connection makes a phone show its "no connection" message.
+// - `race` (data files, the index page): storage and network at once; the
 //   first good answer is used, and the network's is stored even when it comes
-//   later (the next start has it).
-// - Versioned files (a ?v= tag, pinned CDN URLs) never change: storage first,
-//   once that storage has proven to answer (a read of it finished, in this
-//   worker); until then they ask both, as unversioned files do. Modules load
-//   one after another, so a store that stops answering at its first read
-//   would otherwise hold the start with nothing to show it. After that, the
-//   network is asked only when storage does not have the file, when
-//   storage is congested (requests are queuing for its slots: every versioned
-//   request still waiting on it then also goes to the network), or when the
-//   read is overtaken (OVERTAKE later reads of the same storage have finished
-//   while this one waits). A storage that stops answering therefore fills its
-//   slots and the next requests go to the network, at network speed.
-// - The network is skipped only when the device is provably offline
-//   (`online()` is false: navigator.onLine false is reliable, true is not).
-//   A 'force-cache' request may still be answered by the HTTP cache, but goes
-//   to the network when that has evicted the file, which makes a phone show
-//   its "no connection" message. Offline it is therefore made only when
-//   storage has not proven to answer, does not have the file, or is stuck.
-// - Network requests stop only when they fail, or when a request someone is
-//   waiting for needs the slot of one that only refreshes storage.
+//   later (the next start has it). With `preferStorage` (the index page) a
+//   network answer waits for storage, at most `patience` ms.
+// - The network is skipped when the device is provably offline (`online()` is
+//   false). A request with `networkCache` may then still be answered by the
+//   HTTP cache (sw.js decides how), so it is made when storage does not have
+//   the file or has not answered for OFFLINE_PATIENCE ms.
+// - A network request storage has overtaken with a file that never changes
+//   is stopped, and so is one its page has given up (`signal`).
+// - Otherwise a network request stops only when it fails, or when a request
+//   someone is waiting for needs the slot of one that only refreshes storage.
 // - Every source has a budget of requests in flight; the rest queue, by
-//   priority (lower is more urgent, PRIORITY below) and then in order.
+//   priority (lower is more urgent, PRIORITY below) and then in order
+//   (`newestFirst`, map tiles: the current view's before those of views left).
 // - Writes are best effort and never keep anything waiting: a few at a time,
 //   the oldest dropped when too many queue (a stuck storage holds none up).
 //
@@ -33,15 +32,15 @@
 ;(root=>{
  // The app's priority scale (as src/core/priority.js), most urgent first.
  const PRIORITY=Object.freeze({FRAME:0,FRAME_VISUAL:1,RESPONSIVE:2,VISUAL_SOON:3,PREFETCH:4,BACKGROUND:5})
- const OVERTAKE=4
+ const PATIENCE=1500,OFFLINE_PATIENCE=3000
 
  class Queue{
   // Ordered by priority, then by arrival.
   constructor(){this.items=[]}
   get length(){return this.items.length}
-  push(item,priority){
+  push(item,priority,newestFirst=false){
    let i=this.items.length
-   while(i>0&&this.items[i-1].priority>priority)i--
+   while(i>0&&(this.items[i-1].priority>priority||newestFirst&&this.items[i-1].priority===priority))i--
    this.items.splice(i,0,{item,priority})
   }
   shift(){return this.items.shift()?.item}
@@ -54,45 +53,69 @@
   * @param {(request:Request|string,options:{signal:AbortSignal})=>Promise<Response>} options.fetch
   * @param {()=>boolean} [options.online]
   */
- function createLoader({stores,fetch,online=()=>true,network:networkSlots=24,writes:writeSlots=4,writeQueue:writeLimit=500,log=()=>{}}){
-  const backends=new Map(Object.entries(stores).map(([name,store])=>[name,{name,store,limit:store.reads??24,active:new Set(),queue:new Queue(),completed:0,proven:false}]))
+ function createLoader({stores,fetch,online=()=>true,network:networkSlots=24,writes:writeSlots=4,writeQueue:writeLimit=500,timer=(run,ms)=>setTimeout(run,ms),log=()=>{}}){
+  const backends=new Map(Object.entries(stores).map(([name,store])=>[name,{name,store,limit:store.reads??24,active:new Set(),queue:new Queue(),proven:false,stuck:false,waiting:new Set()}]))
   const net={active:new Set(),queue:new Queue()}
   const write={active:0,queue:[]}
-  let sequence=0
   const stats={requests:0,fromStorage:0,fromNetwork:0,failed:0,networkStarted:0,aborted:0,writesDropped:0}
 
   /**
    * One request. `versioned`: the file never changes. `awaited`: someone waits
    * for the answer (precaching does not). `store`: the network answer is kept.
-   * `race`: the network starts at once, whatever storage does. `networkCache`:
-   * the fetch's cache mode; with 'force-cache' the browser's HTTP cache answers
-   * without a connection, so that request may be made offline (see above).
+   * `race`, `preferStorage`, `patience`, `networkCache` (the fetch's cache
+   * mode), `newestFirst`, `signal`: see above.
    */
-  function load({key,request=key,backend='app',versioned=false,priority=PRIORITY.RESPONSIVE,awaited=true,store=true,race=false,networkCache=null}){
+  function load({key,request=key,backend='app',versioned=false,priority=PRIORITY.RESPONSIVE,awaited=true,store=true,race=false,preferStorage=false,patience=PATIENCE,networkCache=null,newestFirst=false,signal=null}){
    stats.requests++
    const storage=backends.get(backend)
-   const entry={id:++sequence,key,request,storage,versioned,priority,awaited,store,race,networkCache,settled:false,hit:false,
-    read:'queued',readStart:0,missed:false,net:'none',controller:null,networkFailed:null,networkAnswer:null,fallback:false}
+   const entry={key,request,storage,versioned,priority,awaited,store,networkCache,newestFirst,preferStorage,settled:false,hit:false,impatient:false,
+    read:'queued',missed:false,net:'none',controller:null,networkFailed:null,networkAnswer:null,held:null,fallback:false}
    const answer=new Promise((resolve,reject)=>{entry.resolve=resolve;entry.reject=reject})
+   storage.waiting.add(entry);const done=()=>{storage.waiting.delete(entry)};answer.then(done,done)
    queueRead(entry)
-   if(race?online()||(networkCache==='force-cache'&&!storage.proven):(!versioned||!storage.proven)&&online())startNetwork(entry)
+   if(race&&online())startNetwork(entry)
+   if(awaited){
+    if(storage.stuck)losePatience(entry)
+    else timer(()=>losePatience(entry),online()?patience:Math.max(patience,OFFLINE_PATIENCE))
+   }
+   signal?.addEventListener('abort',()=>giveUp(entry),{once:true})
    return answer
   }
 
   const reachable=entry=>online()||entry.networkCache==='force-cache'
+
+  // Storage has not answered in time: whatever the network has or gets is used.
+  function losePatience(entry){
+   if(entry.settled||entry.read==='done')return
+   entry.storage.stuck=true;entry.impatient=true
+   const answer=entry.held??entry.networkAnswer
+   if(answer)settle(entry,answer)
+   else if(entry.net==='none'&&reachable(entry))startNetwork(entry)
+  }
+  // The page no longer wants it.
+  function giveUp(entry){
+   if(entry.settled)return
+   entry.settled=true;entry.reject(new DOMException('Aborted','AbortError'))
+   if(entry.read==='queued'&&entry.storage.queue.remove(entry))entry.read='done'
+   stopNetwork(entry)
+  }
+  /** Gives up every unanswered request of a storage (their page is gone). */
+  const giveUpAll=backend=>{for(const entry of [...backends.get(backend).waiting])giveUp(entry)}
+  function stopNetwork(entry){
+   if(entry.net==='queued'&&net.queue.remove(entry))entry.net='done'
+   else if(entry.net==='fetching'){entry.controller.abort();stats.aborted++}
+  }
 
   // Storage reads.
   function queueRead(entry){
    const storage=entry.storage
    storage.queue.push(entry,entry.priority)
    pumpReads(storage)
-   // Requests are queuing for this storage: it is congested.
-   if(storage.queue.length)congested(storage)
   }
   function pumpReads(storage){
    while(storage.active.size<storage.limit&&storage.queue.length){
     const entry=storage.queue.shift();if(entry.settled)continue
-    entry.read='reading';entry.readStart=storage.completed;storage.active.add(entry)
+    entry.read='reading';storage.active.add(entry)
     let result
     try{result=storage.store.read(entry.key,{anyVersion:entry.fallback})}catch(error){result=Promise.reject(error)}
     Promise.resolve(result).then(hit=>readDone(entry,hit??null),()=>readDone(entry,null))
@@ -100,37 +123,29 @@
   }
   function readDone(entry,hit){
    const storage=entry.storage
-   storage.active.delete(entry);storage.completed++;storage.proven=true
+   storage.active.delete(entry);storage.proven=true;storage.stuck=false
    entry.read='done'
    if(hit){
     entry.hit=true
     if(!entry.settled){stats.fromStorage++;settle(entry,hit)}
-    // The network only refreshes now.
+    // The network only refreshes now, and there is nothing to refresh in a file that never changes.
     entry.awaited=false
+    if(entry.versioned)stopNetwork(entry)
+    else if(entry.net==='queued'&&net.queue.remove(entry))net.queue.push(entry,networkRank(entry))
    }else{
     entry.missed=true
-    if(entry.fallback)finish(entry)
+    if(entry.held&&!entry.settled)settle(entry,entry.held)
+    else if(entry.fallback||entry.settled)finish(entry)
     else if(entry.net==='none'&&reachable(entry))startNetwork(entry)
     else finish(entry)
    }
-   overtaken(storage)
    pumpReads(storage)
-  }
-  // Every versioned request still waiting on a congested storage also goes to the network.
-  function congested(storage){
-   for(const entry of [...storage.active,...storage.queue.items.map(({item})=>item)])
-    if(entry.awaited&&!entry.settled&&entry.net==='none'&&reachable(entry))startNetwork(entry)
-  }
-  // A read OVERTAKE later reads have passed goes to the network as well.
-  function overtaken(storage){
-   for(const entry of storage.active)
-    if(entry.awaited&&!entry.settled&&entry.net==='none'&&reachable(entry)&&storage.completed-entry.readStart>=OVERTAKE)startNetwork(entry)
   }
 
   // The network.
   function startNetwork(entry){
    entry.net='queued';stats.networkStarted++
-   net.queue.push(entry,networkRank(entry))
+   net.queue.push(entry,networkRank(entry),entry.newestFirst)
    pumpNetwork()
   }
   // Requests someone waits for go before refreshes, each by priority.
@@ -162,15 +177,17 @@
    if(response?.ok||response?.type==='opaque'){
     // A versioned file storage already has needs no new copy.
     if(entry.store&&entry.storage.store.write&&!(entry.versioned&&entry.hit))queueWrite(entry.storage,entry.key,response.clone())
-    if(!entry.settled){stats.fromNetwork++;settle(entry,response)}
+    if(!entry.settled){
+     if(entry.preferStorage&&entry.read!=='done'&&!entry.impatient)entry.held=response
+     else{stats.fromNetwork++;settle(entry,response)}
+    }
    }else{
     entry.networkFailed=error??response
     // An answer that is not a file (404, 500): used if storage has nothing
-    // either, or at once if this storage has not answered anything yet
-    // (waiting for it could be waiting for good).
+    // either, or once this storage has not answered in time.
     if(response){
      entry.networkAnswer=response
-     if(!entry.settled&&!entry.storage.proven){settle(entry,response);return void pumpNetwork()}
+     if(!entry.settled&&entry.impatient){settle(entry,response);return void pumpNetwork()}
     }
     finish(entry)
    }
@@ -215,8 +232,8 @@
   const state=()=>({...stats,
    reading:Object.fromEntries([...backends.values()].map(storage=>[storage.name,{active:storage.active.size,queued:storage.queue.length,proven:storage.proven}])),
    network:{active:net.active.size,queued:net.queue.length},writes:{active:write.active,queued:write.queue.length}})
-  return {load,state}
+  return {load,giveUpAll,state}
  }
 
- root.FrostLoader={createLoader,PRIORITY,OVERTAKE}
+ root.FrostLoader={createLoader,PRIORITY,PATIENCE,OFFLINE_PATIENCE}
 })(typeof self!=='undefined'?self:globalThis)

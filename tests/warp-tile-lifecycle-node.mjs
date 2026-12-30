@@ -16,7 +16,7 @@ globalThis.Worker=class{
  terminate(){}
 }
 const {default:Tile}=await import('ol/Tile.js'),{default:TileState}=await import('ol/TileState.js')
-const {WarpTile}=await import('../src/map/reprojection/warp-tile.js?v=warp-tile-v2')
+const {WarpTile}=await import('../src/map/reprojection/warp-tile.js?v=stored-tiles-v1')
 class Source extends Tile{
  constructor(coord,state){super(coord,state)}
  getImage(){return {width:256,height:256}}

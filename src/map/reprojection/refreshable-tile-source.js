@@ -1,7 +1,7 @@
 import {equivalent} from 'ol/proj.js'
 import TileState from 'ol/TileState.js'
 import {NOT_NEEDED} from './tile-demand.js?v=layer-demand-v2'
-import {planReprojection,reprojectTile} from '../layers/reprojection-budget.js?v=footprint-v1'
+import {planReprojection,reprojectTile} from '../layers/reprojection-budget.js?v=stored-tiles-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v2'
 
 /** TileImage-family source adapter. Native tileClass remains configurable.

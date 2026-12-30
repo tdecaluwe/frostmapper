@@ -1,6 +1,6 @@
 import TileState from 'ol/TileState.js'
 import XYZ from 'ol/source/XYZ.js'
-import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=warp-queue-v4'
+import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=stored-tiles-v1'
 import {debugFlag} from '../debug/debug-flags.js?v=debug-menu-v8'
 import {loadBitmap} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 

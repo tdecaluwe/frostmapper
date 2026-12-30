@@ -6,7 +6,7 @@ import {recordPanning} from './map/debug/pan-report.js?v=pan-report-v1'
 import {enablePoolUsageReadout} from './map/debug/pool-usage.js?v=hot-swap-v1'
 import {debugFlag,debugActive} from './map/debug/debug-flags.js?v=debug-menu-v8'
 import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v8'
-import {enableOfflineStart} from './offline/register.js?v=offline-check-v1'
+import {enableOfflineStart} from './offline/register.js?v=stored-tiles-v1'
 enableOfflineStart()
 // A newer deployed version's pool jobs replace the running ones; the page itself changes at its next start.
 import {workerPool} from './workers/pool.js?v=route-compulsory-cut-shallow-priority-main-v1'
@@ -21,14 +21,16 @@ import {createMapView} from './map/projections/view.js?v=viewport-model'
 import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js?v=projection-menu-v1'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-cards-v2'
-import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=footprint-v1'
-import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=aerial-overzoom-v1'
-import {createOpenTopoMap,createZoomTiles,setDebugTiles} from './map/layers/topographic-base.js?v=debug-menu-v8'
-import {BandReprojection} from './map/reprojection/band-reprojection.js?v=offline-check-v1'
+import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=stored-tiles-v1'
+import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=stored-tiles-v1'
+import {createOpenTopoMap,createZoomTiles,setDebugTiles} from './map/layers/topographic-base.js?v=stored-tiles-v1'
+import {BandReprojection} from './map/reprojection/band-reprojection.js?v=stored-tiles-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
+import {keepSlotsForStoredTiles} from './map/tile-slots.js?v=stored-tiles-v1'
+import {retryFailedTiles} from './map/failed-tiles.js?v=stored-tiles-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
-import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=warp-queue-v4'
-import {OccludableTileLayer,tileOcclusion} from './map/layers/occlusion.js?v=occlusion-v3'
+import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=stored-tiles-v1'
+import {OccludableTileLayer,tileOcclusion} from './map/layers/occlusion.js?v=stored-tiles-v1'
 // Tiles hidden under opaque national layers are skipped; ?occlusion=0 draws everything.
 tileOcclusion.enabled=new URL(location.href).searchParams.get('occlusion')!=='0'
 const baseSource=createOpenTopoMap()
@@ -39,6 +41,8 @@ const map = new Map({target:'map',interactions:defaultInteractions({onFocusOnly:
 handleCancelledTouches(map)
 const navigation = attachNavigation(map)
 enableTileLoadingWhileInteracting(map)
+keepSlotsForStoredTiles(map)
+retryFailedTiles(map)
 trackReprojectedTiles(map)
 const contourReprojection=new BandReprojection(map,{steps:4})
 baseSource.configureZoomBands(contourReprojection)
@@ -102,7 +106,7 @@ const cards=attachMapLayerCards({
  aerialPreview:`${WORLD_IMAGERY}/tile/12/1456/2136`,
  onModeChange(mode){topo.setVisible(mode==='topo');aerial.setVisible(mode==='aerial')}
 })
-import {nationalLayer,swiss,france,norway,belgium,SWISS_CAPABILITIES} from './map/layers/national.js?v=warp-queue-v4'
+import {nationalLayer,swiss,france,norway,belgium,SWISS_CAPABILITIES} from './map/layers/national.js?v=stored-tiles-v1'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,cards,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES],
  preview:'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/12/2136/1456.jpeg'})
 nationalLayer(map,{name:'France',border:'fr',source:france,cards,contourReprojection,
@@ -133,23 +137,23 @@ document.querySelector('#projection').addEventListener('change',event=>{
 import {RoutePlanner} from './map/planner/editor.js?v=route-compulsory-cut-gpu-same-zoom-centre-policy-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=route-compulsory-cut-gpu-predication-helper-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=stored-tiles-v1'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=route-compulsory-cut-coarse-page-wave-v1'
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=stored-tiles-v1'
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
 import {addDistortionLayer} from './map/layers/distortion-layer.js?v=debug-menu-v8'
 addDistortionLayer(map)
 
-import {addAntarcticaLayer} from './map/layers/antarctica.js?v=footprint-v1'
+import {addAntarcticaLayer} from './map/layers/antarctica.js?v=stored-tiles-v1'
 addAntarcticaLayer(map,cards)
 attachArcticImagery(map,aerial,cards)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=route-compulsory-cut-shallow-priority-main-v1'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=stored-tiles-v1'
 const snowSeasons=addSnowSeasonLayer(map)
 
-import {addCadastreLayer} from './map/layers/cadastre.js?v=footprint-v1'
+import {addCadastreLayer} from './map/layers/cadastre.js?v=stored-tiles-v1'
 const cadastre=addCadastreLayer(map)
 
 import {addPropertyListings} from './map/layers/properties.js?v=seasonal-inspect-v1'

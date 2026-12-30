@@ -4,6 +4,7 @@ import {listen,unlistenByKey} from 'ol/events.js'
 import {releaseCanvas} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {tileDemand} from './tile-demand.js?v=layer-demand-v2'
+import {isFetching} from '../tile-slots.js?v=stored-tiles-v1'
 import {CANCELLED,forgetImage,warpPassesAsync,warpTileAsync} from './warp.js?v=warp-worker-v25'
 
 // A tile image is a canvas (pooled again) or an ImageBitmap (WebGL warp: closed).
@@ -59,6 +60,10 @@ export function meetsTriangle(x0,y0,x1,y1,a,b,c){
  * - targetResolution, clipExtent (the source projection's extent when it wraps in x),
  *   pixelRatio, gutter, renderEdges: as the source's.
  */
+// How long the first picture waits for all its source tiles. After that it is
+// drawn from those that are there (stored ones, on a weak connection); the
+// others join in refreshes.
+export const SOURCES_MS=1000
 export class WarpTile extends Tile{
  constructor(tileCoord,{plan=null,planner=null,extent},options){
   super(tileCoord,TileState.IDLE,options)
@@ -66,7 +71,11 @@ export class WarpTile extends Tile{
   this.listenerKeys=null;this.canvas_=null;this.released_=false;this.warpRequest=null;this.planning=null
   this.dependencies=[];this.sourceVersion=0;this.preparedVersion=-1;this.publishedVersion=-1;this.failedVersion=-1;this.publishedImage=null;this.refreshQueue=null;this.refreshing=false
   // A changed source tile: its image's texture (warp.js) is stale.
-  this.dependencyChanged=event=>{forgetImage(event?.target?.getImage?.());this.sourceVersion++;if(this.state===TileState.LOADED)this.refreshQueue?.dirty(this)}
+  this.dependencyChanged=event=>{forgetImage(event?.target?.getImage?.());this.sourceVersion++
+   if(this.state===TileState.LOADED)this.refreshQueue?.dirty(this)
+   // Failed for want of sources, and one has loaded after all (failed-tiles.js tries them again).
+   else if(this.state===TileState.ERROR&&event?.target?.getState?.()===TileState.LOADED){this.state=TileState.LOADING;this.reproject_()}
+  }
   if(plan)this.adopt(plan)
  }
  // The plan's passes become this tile's: their source tiles are held (retained, with the pass's demand)
@@ -106,7 +115,11 @@ export class WarpTile extends Tile{
  loadSources(){
   if(!this.dependencies.length){this.state=TileState.EMPTY;this.changed();return}
   // The first warp waits for the wanted passes; the others' source tiles load behind them and join in a refresh.
-  let left=0;this.listenerKeys=[]
+  let left=0,late=false;this.listenerKeys=[]
+  const start=()=>{
+   if(!this.listenerKeys||left>0&&!(late&&this.dependencies.some(({tile})=>tile.getState()===TileState.LOADED)))return
+   this.unlisten();this.reproject_()
+  }
   for(const pass of this.passes){
    const wanted=pass.wanted?.()??true
    for(const {tile} of pass.sources){
@@ -117,7 +130,7 @@ export class WarpTile extends Tile{
       const key=listen(tile,'change',()=>{
        const now=tile.getState()
        if(now!==TileState.LOADED&&now!==TileState.ERROR&&now!==TileState.EMPTY)return
-       unlistenByKey(key);if(--left===0){this.unlisten();this.reproject_()}
+       unlistenByKey(key);left--;start()
       })
       this.listenerKeys.push(key)
      }
@@ -125,9 +138,10 @@ export class WarpTile extends Tile{
    }
   }
   if(left===0)setTimeout(()=>{if(!this.released_)this.reproject_()},0)
+  else this.lateTimer=setTimeout(()=>{late=this.dependencies.some(({tile})=>isFetching(tile));start()},SOURCES_MS)
   for(const {tile} of this.dependencies)if(tile.getState()===TileState.IDLE)tile.load()
  }
- unlisten(){this.listenerKeys?.forEach(unlistenByKey);this.listenerKeys=null}
+ unlisten(){clearTimeout(this.lateTimer);this.listenerKeys?.forEach(unlistenByKey);this.listenerKeys=null}
  getImage(){
   const image=this.publishedImage??this.canvas_
   if(image&&this.needsRefresh())this.refreshQueue?.enqueue(this)
