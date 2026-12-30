@@ -7,10 +7,10 @@ import {elevation} from '../terrain/elevation.js?v=route-compulsory-cut-compact-
 import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=route-scorer-combined-v1'
 import {terrainGrid, MAX_TERRAIN_ZOOM, METERS_PER_PIXEL} from './terrain-grid.js?v=route-compulsory-cut-coarse-page-wave-v1'
 import {isDirect} from './cost.js?v=route-scorer-combined-v1'
-import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scorer-combined-v1'
+import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-compulsory-cut-gpu-exact-refine-recovery-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
 import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-gpu-dense-prefix-budget-v1'
-import {isTerrainUnavailable, recoverMaskedBlocks, smoothedField} from '../terrain/terrain-field.js?v=route-compulsory-cut-gpu-exact-cached-masks-v1'
+import {completeMaskedTerrain, isTerrainUnavailable, recoverMaskedBlocks, smoothedField} from '../terrain/terrain-field.js?v=route-compulsory-cut-gpu-exact-refine-recovery-v1'
 
 const legs = new Map()
 const MAX_COARSE_PASSES = 4
@@ -121,6 +121,7 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
  const field = {heights, grades, traceSpacing: Math.min(spacing, pixelSpacing) / 2, sample: point => read(locate(point))}
  if (smooth) Object.assign(field, pixelSampler(tiles, size,hasSparse?markSparseMiss:null))
  if(hasSparse){
+  field.sparseShortcut=true
   Object.defineProperty(field,'missed',{get:()=>missing.size>0})
   field.restoreDense=()=>terrain(corridor,cancelled,loadTile,smooth,smoothed,z,undefined,undefined,planCoarse)
   let restored=0,attempts=0
@@ -147,6 +148,11 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
       }
       if(blocks.size&&await maskedGPU?.recover?.(previous,blocks)){
        missing.delete(previous)
+       continue
+      }
+      if(!patch&&await maskedGPU?.complete?.(previous)){
+       missing.delete(previous)
+       restored++
        continue
       }
       if(!rowsPlanned){planCoarse?.(z,requests,true);rowsPlanned=true}
@@ -481,6 +487,13 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
     fineFieldLoader.planDenseRows(z,requests)
    }
    maskedGPU.recover=(field,blocks)=>recoverMaskedBlocks(ctx,gpuRecovery.get(field),field,blocks)
+   maskedGPU.complete=async field=>{
+    const entry=gpuRecovery.get(field)
+    if(!await completeMaskedTerrain(ctx,entry,field))return false
+    partialKeys.delete(entry.partial.key)
+    gpuRecovery.delete(field)
+    return true
+   }
    fineFieldLoader.maskedGPU=maskedGPU
   }
  }

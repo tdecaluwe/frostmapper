@@ -9,13 +9,13 @@ import {SLOPE_BANDS} from '../terrain/slope.js?v=route-normal-rolling64default-v
 import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-shallow-priority-main-v1'
 import {elevationTiles} from '../terrain/elevation-level.js?v=route-compulsory-cut-coarse-page-wave-v1'
 import {ELEVATION_ATTRIBUTION,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
-import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=route-compulsory-cut-gpu-exact-cached-masks-v1'
+import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=route-compulsory-cut-gpu-exact-refine-recovery-v1'
 
 // Steepness tiles are computed by pool jobs from the shared elevation level
 // (terrain/tile-loader.js); neighbouring tiles (one 8×8 block) share a
 // worker and its decoded elevation. The storage overview counts the
 // elevation level under this layer.
-const SLOPE_JOB=new URL('../terrain/slope-job.js?v=route-compulsory-cut-gpu-exact-cached-masks-v1',import.meta.url).href
+const SLOPE_JOB=new URL('../terrain/slope-job.js?v=route-compulsory-cut-gpu-exact-refine-recovery-v1',import.meta.url).href
 
 export function addSteepnessLayer(map,contourReprojection){
  const container=document.createElement('div'),label=document.createElement('label'),toggle=document.createElement('input')

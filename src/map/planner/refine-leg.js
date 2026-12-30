@@ -91,7 +91,7 @@ export function makeSegmentScorer(corridor, field, weights) {
   ? Math.abs(value.height - (startHeight + t * (finishHeight - startHeight)))
   : weights.terrain ? steepnessSurcharge(value.grade, terrainThreshold) : 0
  let samples = 0
- const score = (a, b) => {
+ const score = (a,b,limit=Infinity) => {
   const length = fast ? groundDistance(a, b) : directLeg(a, b, 1).length
   if (!length) return {cost: 0, length: 0}
   const count = Math.ceil(length / traceSpacing)
@@ -103,10 +103,15 @@ export function makeSegmentScorer(corridor, field, weights) {
   const stepCost = step >= 2 ** -800 ? boundedCost : travelCost
   const ta = weights.traverse ? progress(a) : 0, tb = weights.traverse ? progress(b) : 0
   const along = segmentSampler(field, a, b, null, sample, block)
+  // All additions are nonnegative for the supported cost functions. A
+  // partial sum strictly above the original ceiling cannot pass reaches().
+  const bounded=field.sparseShortcut&&Number.isFinite(limit)&&
+   (weights.traverse||Number.isFinite(weights.elevation)&&weights.elevation>=0)
   const last = along(0)
   if (!last) return null
   let lastPenalty = penaltyAt(last, ta), lastHeight = last.height, cost = 0
   for (let n = 1; n <= count; n++) {
+   if(bounded&&cost>limit)return null
    const t = n / count, next = along(t)
    if (!next) return null
    const nextPenalty = penaltyAt(next, ta + (tb - ta) * t)
@@ -178,8 +183,9 @@ function* pullString(path, score, checkpoint) {
  const reaches = (i, j) => {
   if (j === i + 1) return true
   if (score.samples() > SAMPLE_BUDGET) return false
-  const segment = score(path[i], path[j])
-  return segment !== null && segment.cost <= prefix[j] - prefix[i] + 1e-9 * Math.max(1, prefix[j])
+  const limit=prefix[j]-prefix[i]+1e-9*Math.max(1,prefix[j])
+  const segment = score(path[i], path[j],limit)
+  return segment !== null && segment.cost <= limit
  }
  const result = [path[0]]
  for (let i = 0; i < last;) {

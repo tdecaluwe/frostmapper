@@ -37,6 +37,7 @@ const NEIGHBOURS=[-1,0,1].flatMap(dy=>[-1,0,1].map(dx=>[dx,dy]))
 const MISSING=65535,ANGLE_STEP=Math.PI/2/65534
 const PARTIAL_VERSION=TERRAIN_VERSION+'/gpu-blocks-1'
 const BLOCK_WORDS=2048
+const MAX_MASKED_GROUPS=220
 export function encodeField({heights,grades}){
  let low=Infinity,high=-Infinity
  for(const h of heights)if(h===h){if(h<low)low=h;if(h>high)high=h}
@@ -79,7 +80,7 @@ function maskedFieldPlan(centre,requested){
  for(let b=0;b<64;b++)if(Math.fround(lows[b]-delta)<=upperMin||
   (!fixed&&Math.fround(highs[b]+delta)>=lowerMax))blocks.add(b)
  const mask=slopeMask(blocks)
- if(mask.paddedCount>220)return null
+ if(mask.paddedCount>MAX_MASKED_GROUPS)return null
  return {blocks,mask,fixed}
 }
 
@@ -206,6 +207,57 @@ export async function recoverMaskedBlocks(ctx,entry,field,blocks){
   ctx.signal.throwIfAborted()
   return false
  }
+}
+
+function assembleDenseTerrain(record){
+ const value=readPartialTerrain(record)
+ if(!value||value.blocks.length!==64)return null
+ const heights=new Uint16Array(65536),angles=new Uint16Array(65536)
+ for(const [index,block] of value.blocks.entries()){
+  let cursor=index*BLOCK_WORDS
+  eachSparsePixel(block,i=>{
+   heights[i]=value.codes[cursor++]
+   angles[i]=value.codes[cursor++]
+  })
+ }
+ return {base:value.base,step:value.step,heights,angles}
+}
+
+// Retain the exact samples from earlier passes of this immutable input.
+// Complete only its uncovered blocks, under the normal canonical tile lock.
+export async function completeMaskedTerrain(ctx,entry,field){
+ if(!entry?.partial||!field?.sparse)return false
+ const blocks=new Set()
+ for(let b=0;b<64;b++)if(!field.covered.has(b))blocks.add(b)
+ if(!blocks.size)return false
+ const mask=slopeMask(blocks)
+ if(mask.paddedCount>MAX_MASKED_GROUPS)return false
+ const {store,key,partialKey,state,owner}=entry.partial
+ let release
+ try{
+  const lock=acquire('frostmapper-terrain/'+key)
+  try{release=await ctx.wait(lock)}
+  catch(error){lock.then(unlock=>unlock(),()=>{});throw error}
+  if(memory.has(key))return false
+  const [dense,previous]=await ctx.wait(Promise.all([store.get(key),store.get(partialKey)]))
+  if(dense?.version===TERRAIN_VERSION)return false
+  const old=readPartialTerrain(previous)
+  if(!old||old.token!==state.token||!Object.is(old.base,field.base)||!Object.is(old.step,field.step)||
+   old.blocks.length!==field.covered.size||old.blocks.some(b=>!field.covered.has(b)))return false
+  const raw=await ctx.wait(entry.engine.field(entry.padded,entry.z,entry.y,undefined,mask))
+  const additions=new Map()
+  writeMaskedBlocks(field,raw,blocks,additions)
+  const full=assembleDenseTerrain(extendPartialTerrain(previous,state,additions))
+  if(!full)return false
+  await ctx.wait(store.put(key,{version:TERRAIN_VERSION,value:full,bytes:4*65536},{owner}))
+  try{await ctx.wait(store.delete(partialKey))}catch(error){ctx.signal.throwIfAborted()}
+  field.sparse=false
+  remember(key,field)
+  return true
+ }catch(error){
+  ctx.signal.throwIfAborted()
+  return false
+ }finally{release?.()}
 }
 
 // ── Device: one per context (this worker, or the page).
