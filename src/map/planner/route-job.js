@@ -57,7 +57,8 @@ async function smoothedTile(loadTile, z, x, y, cache = cacheFor(loadTile)) {
 export async function terrain(corridor, cancelled, loadTile, smooth = true, smoothed, zoom, loadFineField, prefetch, planCoarse, maskedGPU, maskedZoom) {
  const {nodes, spacing} = corridor
  const {z, size, tiles, locate, samples} = terrainGrid(corridor, zoom)
- if (z === maskedZoom && !loadFineField && maskedGPU) loadFineField=maskedGPU
+ if(!loadFineField&&maskedGPU&&(z===maskedZoom||
+   maskedZoom===MAX_TERRAIN_ZOOM-1&&z===MAX_TERRAIN_ZOOM&&maskedGPU.keepAtFinest))loadFineField=maskedGPU
  if (loadFineField) collectRoutingBlocks(tiles, samples, spacing, size)
  const requests = [...tiles.values()]
  if(loadFineField)loadFineField.planRows?.(z,requests)
@@ -278,6 +279,36 @@ function pixelSampler(tiles, size, markSparseMiss) {
  }
 }
 
+// Keep complete fields along the coarse path when both refinement passes
+// can share finest-zoom terrain. Sparse tiles elsewhere still use the
+// ordinary missing-sample recovery when refinement needs more coverage.
+export function finestPathTiles(path){
+ const tilesWide=2**MAX_TERRAIN_ZOOM,size=tilesWide*256,keys=new Set()
+ const pixel=([lon,lat])=>[
+  (lon+180)/360*size-.5,
+  Math.max(0,Math.min(size-1,(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*size-.5)),
+ ]
+ let previous
+ for(const point of path){
+  const current=pixel(point)
+  if(previous){
+   const [ax,ay]=previous,[sampleX,by]=current
+   const dx=sampleX-ax
+   const bx=dx>size/2?sampleX-size:dx<-size/2?sampleX+size:sampleX
+   const left=Math.floor(Math.min(ax,bx)/256),right=Math.floor(Math.max(ax,bx)/256)
+   const top=Math.floor(Math.min(ay,by)/256),bottom=Math.floor(Math.max(ay,by)/256)
+   // Only local segments inform the dense-tile preference.
+   if((right-left+1)*(bottom-top+1)<=16){
+    for(let y=top;y<=bottom;y++)for(let x=left;x<=right;x++){
+     keys.add(((x%tilesWide)+tilesWide)%tilesWide+'/'+y)
+    }
+   }
+  }
+  previous=current
+ }
+ return keys
+}
+
 async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause, fineFieldLoader, showDraft, prefetch) {
  fineFieldLoader?.clearRows?.()
  let next = makeCorridor(a, b)
@@ -302,6 +333,7 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
  }
  if (!path) return null
  showDraft?.(path)
+ fineFieldLoader?.maskedGPU?.notePath?.(path)
 
  const latitude = (a[1] + b[1]) / 2 * Math.PI / 180
  const minimumSpacing = Math.max(8, METERS_PER_PIXEL * Math.cos(latitude) / 2 ** MAX_TERRAIN_ZOOM)
@@ -316,8 +348,8 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
   const loadFineField = fineFieldLoader?.(pass)
   const prefetchFinal = !pass && loadFineField && prefetch ? () => prefetch(path, MAX_TERRAIN_ZOOM, finer) : null
   const before = performance.now()
-  // A route already at the finest zoom keeps the complete fields that
-  // the next same-zoom pass can share. Only mask across the zoom change.
+  // GPU routing can share exactly the same covered blocks between two
+  // passes at the finest zoom, then add only newly required blocks.
   const maskedGPU=pass===0||maskedFirst ? fineFieldLoader?.maskedGPU : null
   const maskedZoom=pass===0 ? MAX_TERRAIN_ZOOM-1 : MAX_TERRAIN_ZOOM
   let finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM,
@@ -337,6 +369,7 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
   field = finerField
   path = finerPath
  }
+ fineFieldLoader?.clearFine?.()
  const before = performance.now()
  async function finish(deferRelaxation=false){
   const refined=await refineLegInWorker(path,field,corridor,weights,pause,cancelled,deferRelaxation)
@@ -484,9 +517,37 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
  if (canPoolTerrain && options.context !== 'page') {
   fineFieldLoader.planDenseRows=(z,requests)=>routingElevation.planRows(z,requests,true,true)
   if(points.length===2&&options.device!=='cpu'){
-   const maskedGPU = (z,x,y,blocks)=>smoothed(z,x,y,blocks)
+   const routeFields=new Map()
+   let activeZoom,roughPath,completeTiles=new Set()
+   const maskedGPU=async(z,x,y,blocks)=>{
+    const key=x+'/'+y
+    if(z===MAX_TERRAIN_ZOOM&&completeTiles.has(key))return smoothed(z,x,y)
+    const prior=z===MAX_TERRAIN_ZOOM?routeFields.get(key):null
+    if(prior&&blocks?.size){
+     const missing=new Set([...blocks].filter(block=>!prior.covered.has(block)))
+     if(!missing.size||await recoverMaskedBlocks(ctx,gpuRecovery.get(prior),prior,missing))return prior
+    }
+    const field=await smoothed(z,x,y,blocks)
+    routeFields.delete(key)
+    if(z===MAX_TERRAIN_ZOOM&&field?.sparse){
+     routeFields.set(key,field)
+     if(routeFields.size>48)routeFields.delete(routeFields.keys().next().value)
+    }
+    return field
+   }
+   maskedGPU.keepAtFinest=true
+   maskedGPU.notePath=path=>{roughPath=path}
+   fineFieldLoader.clearFine=()=>{routeFields.clear();completeTiles.clear();roughPath=null}
    maskedGPU.planRows=(z,requests)=>{
-    gpuRecovery.clear()
+    if(roughPath){
+     if(z===MAX_TERRAIN_ZOOM)completeTiles=finestPathTiles(roughPath)
+     roughPath=null
+    }
+    if(z!==activeZoom||z!==MAX_TERRAIN_ZOOM){
+     routeFields.clear()
+     gpuRecovery.clear()
+    }
+    activeZoom=z
     fineFieldLoader.planDenseRows(z,requests)
    }
    maskedGPU.recover=(field,blocks)=>recoverMaskedBlocks(ctx,gpuRecovery.get(field),field,blocks)
