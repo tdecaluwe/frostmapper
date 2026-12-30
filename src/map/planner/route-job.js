@@ -91,34 +91,44 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
  }
  const heights = new Float64Array(samples.length).fill(NaN)
  const grades = new Float64Array(samples.length).fill(NaN)
- const read = sample => {
+ const read = (sample, out) => {
   if (!sample) return null
-  const {fx, fy, metersPerPixel} = sample
-  const [a, b, c, d] = sample.pixels.map(([tile, index]) => tile?.data?.heights[fieldSampleIndex(tile?.data, index)])
-  const height = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
-  if (!Number.isFinite(height)) {
-   if(hasSparse)markSparseMiss(...sample.pixels.map(([tile,index])=>[tile?.data,index]))
+  const {fx, fy, metersPerPixel, pixels} = sample
+  const pa=pixels[0],pb=pixels[1],pc=pixels[2],pd=pixels[3]
+  const ta=pa[0]?.data,tb=pb[0]?.data,tc=pc[0]?.data,td=pd[0]?.data
+  const ia=fieldSampleIndex(ta,pa[1]),ib=fieldSampleIndex(tb,pb[1])
+  const ic=fieldSampleIndex(tc,pc[1]),id=fieldSampleIndex(td,pd[1])
+  const a=ta?.heights[ia],b=tb?.heights[ib],c=tc?.heights[ic],d=td?.heights[id]
+  const ix=1-fx,iy=1-fy
+  const height=(a*ix+b*fx)*iy+(c*ix+d*fx)*fy
+  if(!Number.isFinite(height)){
+   if(hasSparse)markSparseMiss([ta,pa[1]],[tb,pb[1]],[tc,pc[1]],[td,pd[1]])
    return null
   }
-  if (sample.pixels.every(([tile]) => tile?.data?.grades)) {
-   const [ga, gb, gc, gd] = sample.pixels.map(([tile, index]) => tile.data.grades[fieldSampleIndex(tile.data, index)])
-   return {height, grade: 100 * ((ga * (1 - fx) + gb * fx) * (1 - fy) + (gc * (1 - fx) + gd * fx) * fy)}
+  const ga=ta?.grades,gb=tb?.grades,gc=tc?.grades,gd=td?.grades
+  const point=out??{}
+  point.height=height
+  if(ga&&gb&&gc&&gd){
+   point.grade=100*((ga[ia]*ix+gb[ib]*fx)*iy+(gc[ic]*ix+gd[id]*fx)*fy)
+  }else{
+   // Differentiate the bilinear DEM in both directions.
+   const dx=(b-a)*iy+(d-c)*fy,dy=(c-a)*ix+(d-b)*fx
+   point.grade=100*Math.hypot(dx,dy)/metersPerPixel
   }
-  // Differentiate the bilinear DEM in both directions for heading-independent slope.
-  const dx = (b - a) * (1 - fy) + (d - c) * fy
-  const dy = (c - a) * (1 - fx) + (d - b) * fx
-  return {height, grade: 100 * Math.hypot(dx, dy) / metersPerPixel}
+  return point
  }
- samples.forEach((sample, i) => {
-  const point = read(sample)
-  if (point) {
-   heights[i] = point.height
-   grades[i] = point.grade
+ // Keep the lowest local pixel spacing and the original logical sample order.
+ const scratch={height:0,grade:0}
+ let pixelSpacing=Infinity
+ for(let i=0;i<samples.length;i++){
+  const sample=samples[i]
+  if(!sample)continue
+  pixelSpacing=Math.min(pixelSpacing,sample.metersPerPixel)
+  if(read(sample,scratch)){
+   heights[i]=scratch.height
+   grades[i]=scratch.grade
   }
- })
- // Score shortcuts inside the downloaded DEM at half-pixel spacing. Take
- // the smallest local spacing so this remains conservative at high latitude.
- const pixelSpacing = samples.reduce((min, sample) => sample ? Math.min(min, sample.metersPerPixel) : min, Infinity)
+ }
  const field = {heights, grades, traceSpacing: Math.min(spacing, pixelSpacing) / 2, sample: point => read(locate(point))}
  if (smooth) Object.assign(field, pixelSampler(tiles, size,hasSparse?markSparseMiss:null))
  if(hasSparse){
