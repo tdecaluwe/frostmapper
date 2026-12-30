@@ -4,12 +4,12 @@
 // page's shared elevation level (elevation-level.js), and waiting for them
 // releases the worker; a newer request cancels this one (ctx.signal).
 import {elevation} from '../terrain/elevation.js?v=route-compulsory-cut-resample-aligned-release-v1'
-import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=route-scorer-combined-v1'
-import {terrainGrid, MAX_TERRAIN_ZOOM, METERS_PER_PIXEL} from './terrain-grid.js?v=route-compulsory-cut-coarse-page-wave-v1'
+import {directLeg, groundDistance, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=route-scorer-combined-v1'
+import {terrainGrid, planNativeRows, MAX_TERRAIN_ZOOM, METERS_PER_PIXEL} from './terrain-grid.js?v=route-compulsory-cut-coarse-page-wave-v1'
 import {isDirect} from './cost.js?v=route-scorer-combined-v1'
-import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-compulsory-cut-gpu-defer-incomplete-relaxation-v1'
+import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-compulsory-cut-live-both-clip-release-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
-import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-resample-aligned-release-v1'
+import {collectSampleBounds, routingWindows, finalHaloPlan, collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-live-both-clip-release-v1'
 import {completeMaskedTerrain, isTerrainUnavailable, recoverMaskedBlocks, smoothedField} from '../terrain/terrain-field.js?v=route-compulsory-cut-resample-aligned-release-v1'
 
 const legs = new Map()
@@ -61,7 +61,17 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
    maskedZoom===MAX_TERRAIN_ZOOM-1&&z===MAX_TERRAIN_ZOOM&&maskedGPU.keepAtFinest))loadFineField=maskedGPU
  if (loadFineField) collectRoutingBlocks(tiles, samples, spacing, size)
  const requests = [...tiles.values()]
- if(loadFineField)loadFineField.planRows?.(z,requests)
+ const clipped=requests.length>0&&loadFineField?.clipFinal?.(z)&&samples.every(sample=>
+  !sample||(Number.isFinite(sample.left)&&Number.isFinite(sample.top)))
+ let native
+ if(clipped){
+  collectSampleBounds(corridor,tiles,size,samples)
+  for(const tile of requests)tile.windows=routingWindows(tile.blocks,tile.bounds,true)
+  const rows=planNativeRows(z,requests,false)
+  native=finalHaloPlan(z,requests)
+  for(const tile of requests)tile.crop={windows:tile.windows,halo:tile.halo,omitted:tile.omitted,rows}
+ }
+ if(loadFineField)loadFineField.planRows?.(z,requests,false,false,native)
  else planCoarse?.(z,requests,true)
  const warmTerminal = z === MAX_TERRAIN_ZOOM - 1 ? prefetch?.() : null
  let cursor = 0
@@ -72,7 +82,7 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
    if (!tile) break
    try {
     tile.data = !smooth ? {heights: await loadTile(z, tile.tx, tile.ty)}
-     : loadFineField ? await loadFineField(z, tile.tx, tile.ty, tile.blocks)
+     : loadFineField ? await loadFineField(z,tile.tx,tile.ty,tile.blocks,tile.crop)
      : typeof smoothed === 'function' ? await smoothed(z, tile.tx, tile.ty)
      : await smoothedTile(loadTile, z, tile.tx, tile.ty, smoothed)
    } catch (error) { if (error?.name === 'AbortError') throw error }
@@ -89,6 +99,23 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
    missing.get(field).add((index>>13)*8+((index&255)>>5))
   }
  }
+ if(clipped)for(const tile of requests)if(tile.data?.covered){
+  const {restore,covered,fill}=tile.data
+  Object.assign(tile,{restore,covered,fill})
+ }
+ async function restore(){
+  const pending=requests.filter(tile=>tile.restore)
+  let index=0
+  await Promise.all(Array.from({length:Math.min(8,pending.length)},async()=>{
+   while(!cancelled()&&index<pending.length)await pending[index++].restore()
+  }))
+ }
+ if(clipped&&samples.some(sample=>sample?.pixels.some(([tile,offset])=>{
+  const {covered,blocks}=tile??{}
+  if(!covered)return false
+  const x=offset&255,y=offset>>8
+  return blocks.has((y>>5)*8+(x>>5))&&!(covered[y*8+(x>>5)]&(1<<(x&31)))
+ })))await restore()
  const heights = new Float64Array(samples.length).fill(NaN)
  const grades = new Float64Array(samples.length).fill(NaN)
  const read = (sample, out) => {
@@ -184,7 +211,187 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
    return !failed&&!cancelled()
   }
  }
+ if(clipped){
+  const fill=refinementFill(tiles,size,field.traceSpacing,cancelled)
+  fill.install(field)
+  field.resumePixels=fill.resume
+  field.beforeRelax=points=>fill.beforeRelax(points,restore)
+  field.isDeferred=fill.isDeferred
+  field.restoreFinalBounds=restore
+  field.ensureProfile=fill.profile
+ }
  return field
+}
+
+const RELAXATION_SWEEPS=30
+// Original point coordinates stay in a single longitude chart. Return
+// null near the seam or outside the Mercator latitude range.
+function relaxationEnvelope(points,sweeps=RELAXATION_SWEEPS) {
+ const limit=85.05112878,rounding=1e-10
+ const boxes=new Float64Array(4*points.length)
+ let left=180,right=-180
+ for(let i=0;i<points.length;i++){
+  const [lon,lat]=points[i]
+  if(!Number.isFinite(lon)||!Number.isFinite(lat)||Math.abs(lat)>limit-1e-5||
+     Math.abs(lon)>180-1e-5)return null
+  left=Math.min(left,lon);right=Math.max(right,lon)
+  const k=4*i
+  boxes[k]=boxes[k+1]=lon
+  boxes[k+2]=boxes[k+3]=lat
+ }
+ if(right-left>=90)return null
+ // A proposal is one half the current vertex plus a quarter of each
+ // neighbour. The padding encloses the rounding of the existing Float64
+ // formulas (including the two longitude wraps) inside this chart.
+ // Keep the previous bounds too, since the cost test can reject a move.
+ for(let turn=0;turn<sweeps;turn++){
+  for(const parity of [1,2]) for(let i=parity;i<points.length-1;i+=2){
+   const k=i*4
+   for(let axis=0;axis<4;axis+=2){
+    const lo=k+axis,hi=lo+1
+    const lower=boxes[lo]*.5+(boxes[lo-4]+boxes[lo+4])*.25-rounding
+    const upper=boxes[hi]*.5+(boxes[hi-4]+boxes[hi+4])*.25+rounding
+    boxes[lo]=Math.min(boxes[lo],lower)
+    boxes[hi]=Math.max(boxes[hi],upper)
+   }
+  }
+ }
+ return boxes
+}
+
+// Score segments in Mercator pixels using the same projection as the
+// route. Round the rectangle outward for endpoint arithmetic and corners.
+function scanRelaxationEnvelope(points,size,mark){
+ const boxes=relaxationEnvelope(points)
+ if(!boxes)return false
+ const mx=lon=>(lon+180)/360*size-.5
+ const my=lat=>Math.max(0,Math.min(size-1,
+  (1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*size/2-.5))
+ for(let i=0;i+4<boxes.length;i+=4){
+  const l=Math.floor(mx(Math.min(boxes[i],boxes[i+4]))-1e-5)
+  const r=Math.floor(mx(Math.max(boxes[i+1],boxes[i+5]))+1e-5)+1
+  const t=Math.max(0,Math.floor(my(Math.max(boxes[i+3],boxes[i+7]))-1e-5))
+  const b=Math.min(size-1,Math.floor(my(Math.min(boxes[i+2],boxes[i+6]))+1e-5)+1)
+  mark(l,r,t,b)
+ }
+ return true
+}
+
+const DEFERRED_PIXEL=Symbol('Terrain pixel not computed')
+
+// The same packed blocks still exist. Only their pixel coverage is partial.
+// A successful read takes the regular sampler path with no mask lookup.
+function refinementFill(tiles,size,spacing,cancelled){
+ const keyed=new Map()
+ const mask=size-1,clamp=y=>Math.max(0,Math.min(mask,y))
+ for(const tile of tiles.values())if(tile.data)keyed.set(tile.ty*65536+tile.tx,tile)
+ const locate=([lon,lat])=>[((lon+180)/360)*size-.5,clamp((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*size/2-.5)]
+ const crop=(tile,x,y)=>tile?.data&&tile.blocks.has((y>>5)*8+(x>>5))
+ const has=(tile,x,y)=>!tile.covered||!!(tile.covered[y*8+(x>>5)]&(1<<(x&31)))
+
+ function check(x,y){
+  const left=Math.floor(x),top=Math.floor(y),bottom=clamp(top+1)
+  let omitted=false
+  for(const yy of [top,bottom])for(const xx of [left,left+1]){
+   const px=xx&mask,tile=keyed.get((yy>>8)*65536+(px>>8)),u=px&255,v=yy&255
+   if(!crop(tile,u,v))return
+   omitted||=!has(tile,u,v)
+  }
+  if(omitted)throw DEFERRED_PIXEL
+ }
+
+ function mark(group,tile,u,v,lo,hi){
+  const word=((1<<(hi-lo+1))-1)<<lo
+  const request=hi-lo===31?-1:word
+  const bits=request&~tile.covered[v*8+(u>>5)]
+  if(!bits)return
+  let bounds=group.get(tile)
+  if(!bounds){bounds=new Int16Array(64*4).fill(-1);group.set(tile,bounds)}
+  const col=u&~31
+  const left=col+31-Math.clz32(bits&-bits),right=col+32-Math.clz32(bits)
+  const b=4*((v>>5)*8+(u>>5))
+  if(bounds[b]<0){
+   bounds[b]=left;bounds[b+1]=right;bounds[b+2]=v;bounds[b+3]=v+1
+  }else{
+   bounds[b]=Math.min(bounds[b],left);bounds[b+1]=Math.max(bounds[b+1],right)
+   bounds[b+2]=Math.min(bounds[b+2],v);bounds[b+3]=Math.max(bounds[b+3],v+1)
+  }
+ }
+
+ function add(group,x,y,cluster){
+  const left=Math.floor(x),top=Math.floor(y),bottom=clamp(top+1)
+  for(const yy of [top,bottom])for(const xx of [left,left+1]){
+   const px=xx&mask,tile=keyed.get((yy>>8)*65536+(px>>8)),u=px&255,v=yy&255
+   if(!crop(tile,u,v))return false
+   if(!tile.covered||has(tile,u,v))continue
+   if(cluster){
+    const lo=(u&31)&~3
+    for(let row=v&~3;row<(v&~3)+4;row++)mark(group,tile,u,row,lo,lo+3)
+   }else mark(group,tile,u,v,u&31,u&31)
+  }
+  return true
+ }
+
+ function addBox(group,left,right,top,bottom){
+  for(let y=top;y<=bottom;y++)for(let col=left>>5;col<=right>>5;col++){
+   const x=(col<<5)&mask,tile=keyed.get((y>>8)*65536+(x>>8)),u=x&255,v=y&255
+   if(!tile?.covered||!crop(tile,u,v))continue
+   mark(group,tile,u,v,col===(left>>5)?left&31:0,col===(right>>5)?right&31:31)
+  }
+ }
+
+ async function apply(group){
+  let index=0
+  const entries=[...group]
+  await Promise.all(Array.from({length:Math.min(8,entries.length)},async()=>{
+   while(!cancelled()&&index<entries.length){
+    const [tile,bounds]=entries[index++]
+    await tile.fill(bounds,tile.covered)
+   }
+  }))
+ }
+
+ return {
+  install(field){
+   const sample=field.samplePixel,block=field.sampleSegmentBlock
+   field.samplePixel=(x,y,result)=>sample(x,y,result)??(check(x,y),null)
+   field.sampleSegmentBlock=(x,y,info,result)=>block(x,y,info,result)??(check(x,y),null)
+  },
+  resume(error,a,b){
+   if(error!==DEFERRED_PIXEL)return null
+   const group=new Map(),[ax,ay]=locate(a),[bx,by]=locate(b)
+   const count=Math.ceil(groundDistance(a,b)/spacing)
+   let dx=bx-ax
+   if(dx>size/2)dx-=size
+   if(dx<-size/2)dx+=size
+   const dy=by-ay
+   for(let n=0;n<=count;n++){
+    const t=n/count
+    if(!add(group,ax+dx*t,ay+dy*t,true))return {blocked:true}
+   }
+   if(!group.size)throw Error('Terrain fill requested for covered pixels')
+   return {pending:apply(group)}
+  },
+  isDeferred(error){return error===DEFERRED_PIXEL},
+  async beforeRelax(points,restore){
+   const group=new Map()
+   if(!scanRelaxationEnvelope(points,size,(...rect)=>addBox(group,...rect))){
+    await restore()
+   }else{
+    if(group.size)await apply(group)
+   }
+  },
+  async profile(points){
+   const group=new Map()
+   // Profile nodes can have some missing corners. Do not stop collecting
+   // the other corners just because one is absent.
+   for(const [lon,lat] of points)if(Math.abs(lat)<=85.05112878){
+    const [px,py]=locate([lon,lat]),x=Math.floor(px),y=Math.floor(py)
+    addBox(group,x,x+1,y,clamp(y+1))
+   }
+   if(group.size)await apply(group)
+  },
+ }
 }
 
 // For scoring segments (refine-leg.js): `toPixel(point)` gives a point's
@@ -366,7 +573,15 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
    loadFineField, prefetchFinal, fineFieldLoader?.planDenseRows, maskedGPU, maskedZoom)
   if (cancelled()) return null
   const loaded = performance.now()
-  let finerPath = await search(finer, finerField)
+  let finerPath
+  try{
+   finerPath=await search(finer,finerField)
+  }catch(error){
+   if(!finerField.isDeferred?.(error))throw error
+   await finerField.restoreFinalBounds()
+   if(cancelled())return null
+   finerPath=await search(finer,finerField)
+  }
   if(finerField.missed&&!cancelled()){
    finerField=await finerField.restoreDense()
    finerPath=await search(finer,finerField)
@@ -384,6 +599,8 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
  async function finish(deferRelaxation=false){
   const refined=await refineLegInWorker(path,field,corridor,weights,pause,cancelled,deferRelaxation)
   if(cancelled()||!refined)return null
+  if(field.ensureProfile)await field.ensureProfile(refined)
+  if(cancelled())return null
   return {points:refined,heights:refined.map(point=>{
    const h=field.sample(point)?.height
    return Number.isFinite(h)?Math.round(h*10)/10:null
@@ -471,7 +688,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
 // it in running workers only with the same protocol. Raise it whenever the
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
-export const protocol=8
+export const protocol=9
 export async function run({points, weights, terrain = {}, preview}, ctx) {
  const canPoolTerrain = (globalThis.navigator?.hardwareConcurrency ?? 2) >= 3
  const routingElevation = createRoutingElevation(ctx, {pooled: canPoolTerrain})
@@ -483,9 +700,9 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
   nextYield = performance.now() + 8
  }}
  const computeCPU = canPoolTerrain
-  ? async (input, z, y, blocks, packed) => {
+  ? async (input,z,y,blocks,packed,windows,direct) => {
    try {
-    return await ctx.request('route-smoothing', {input, z, y, blocks, packed})
+    return await ctx.request('route-smoothing', {input,z,y,blocks,packed,windows,direct})
    } catch {
     ctx.signal.throwIfAborted()
     return null
@@ -505,17 +722,21 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
   }
  }
  const loadTile = (z, x, y) => elevation(z, x, y, ctx, 'routing')
- let previousPass
+ let previousPass, firstZoom
  const fineFieldLoader = pass => {
   if (options.device !== 'cpu') return null
   if (!pass) previousPass = globalThis.WeakRef ? new WeakMap() : null
-  const loadField = (z, x, y, blocks) => {
+  const loadField = (z, x, y, blocks, crop) => {
+   if(!pass)firstZoom=z
    // The final pass normally reads the finest zoom. Lower-zoom fields from
    // the first pass cannot help and do not need to be retained.
    if (!pass && z < MAX_TERRAIN_ZOOM) previousPass = null
    return routingField(z, x, y, blocks, routingElevation, ctx.yield, computeCPU,
-    z === MAX_TERRAIN_ZOOM ? previousPass : null, !pass, true)
+    z === MAX_TERRAIN_ZOOM ? previousPass : null, !pass, true, crop)
   }
+  // Keep the original field reuse for two fine passes at the same zoom.
+  loadField.clipFinal=z=>canPoolTerrain&&points.length===2&&
+   (pass===0&&z===MAX_TERRAIN_ZOOM-1||pass===1&&firstZoom===MAX_TERRAIN_ZOOM-1&&z===MAX_TERRAIN_ZOOM)
   loadField.planRows=routingElevation.planRows
   if (canPoolTerrain) loadField.admit = (z, requests) => fineFieldAdmission(z, requests, routingElevation.needsSource)
   return loadField

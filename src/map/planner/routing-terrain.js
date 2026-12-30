@@ -238,9 +238,12 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   coveredWarmSources.clear()
   prefixWarm.clear()
  }
- load.planRows=(z,requests,coarse=false,denseFine=false)=>{
+ load.restoreHaloRows=(key,rows)=>{
+  if(rows<=MAX_PREFIX_ROWS)plannedRows.set(key,rows)
+ }
+ load.planRows=(z,requests,coarse=false,denseFine=false,exact)=>{
   clearDecodeWarm()
-  const plan=pooled&&(coarse ? STREAM_COARSE&&z>=3 : z>=14) ? planNativeRows(z,requests,coarse) : new Map()
+  const plan=pooled&&(coarse ? STREAM_COARSE&&z>=3 : z>=14) ? exact??planNativeRows(z,requests,coarse) : new Map()
   const next=new Map([...plan].filter(([,rows])=>rows<=MAX_PREFIX_ROWS))
   // Reuse a decoded partial source and the same derived quadrant objects
   // when the next pass can read all its own stencils from those rows.
@@ -399,7 +402,7 @@ export function fineFieldAdmission(z, requests, needsSource) {
  const width = 2 ** z
  const untouched = new Set()
  const remaining = requests.map(tile => {
-  const edge = requiredHalo(tile.blocks ?? [])
+  const edge = tile.halo ?? requiredHalo(tile.blocks ?? [])
   const keys = new Set([sourceKeyOf(z, tile.tx, tile.ty)])
   for (const [i, [dx, dy]] of neighbours.entries()) {
    const y = tile.ty + dy
@@ -430,8 +433,8 @@ export function fineFieldAdmission(z, requests, needsSource) {
  }
 }
 
-export async function routingField(z, x, y, blocks, loadTile, pause, schedule, previousPass, retain = false, packed = false) {
- const edge = requiredHalo(blocks)
+export async function routingField(z, x, y, blocks, loadTile, pause, schedule, previousPass, retain = false, packed = false, crop) {
+ const edge = crop?.halo ?? requiredHalo(blocks)
  loadTile.warmRaw?.(z, [[x,y],...neighbours.filter(([dx,dy],i)=>edge.has(i)&&(dx||dy)&&y+dy>=0&&y+dy<2**z)
   .map(([dx,dy])=>[x+dx,y+dy])])
  const tiles = await Promise.all(neighbours.map(([dx, dy], i) => {
@@ -442,9 +445,77 @@ export async function routingField(z, x, y, blocks, loadTile, pause, schedule, p
    return null
   })
  }))
- const compute = async selected => {
-  const padded = padHeights(tiles)
-  return await schedule?.(padded, z, y, selected, packed) ?? computeRoutingField(padded, z, y, selected, pause, packed)
+ const compute = async (selected, windows = null, direct = false) => {
+  const prepare=()=>direct?packRecoveryWindows(tiles,windows):padHeights(tiles)
+  const padded=prepare()
+  const scheduled=await schedule?.(padded,z,y,selected,packed,windows,direct)
+  return scheduled??computeRoutingField(padded.byteLength?padded:prepare(),z,y,selected,pause,packed,windows,direct)
+ }
+ if(crop){
+  const {windows,omitted,rows}=crop
+  const output=await compute(blocks,windows,true)
+  const covered=new Uint32Array(2048)
+  const done=new Set()
+  function merge(rects,data){
+   for(const rect of rects)for(let by=rect.top;by<rect.bottom;by++)for(let bx=rect.left;bx<rect.right;bx++){
+    const block=by*8+bx,offset=output.blockOffsets[block]
+    if(offset<0)continue
+    const left=Math.max(rect.x0,bx*32),right=Math.min(rect.x1,bx*32+32)
+    const top=Math.max(rect.y0,by*32),bottom=Math.min(rect.y1,by*32+32)
+    if(left>=right||top>=bottom)continue
+    const lo=left-bx*32,hi=right-bx*32
+    const mask=(-1<<lo)&(-1>>>(32-hi))
+    for(let row=top;row<bottom;row++){
+     covered[row*8+bx]|=mask
+     if(data){
+      const start=offset+(row-by*32)*32+lo,end=start+hi-lo
+      const src=data.blockOffsets[block]+(row-by*32)*32+lo,srcEnd=src+end-start
+      output.heights.set(data.heights.subarray(src,srcEnd),start)
+      output.grades.set(data.grades.subarray(src,srcEnd),start)
+     }
+    }
+   }
+  }
+  async function inputs(rects){
+   await Promise.all((omitted??[]).map(async ([dx,dy])=>{
+    const pos=(dy+1)*3+dx+1
+    if(done.has(pos)||!rects.some(rect=>rect.x0-HALO<(dx+1)*TILE&&rect.x1+HALO>dx*TILE&&
+      rect.y0-HALO<(dy+1)*TILE&&rect.y1+HALO>dy*TILE))return
+    const key=sourceKeyOf(z,x+dx,y+dy)
+    loadTile.restoreHaloRows(key,rows.get(key))
+    try{tiles[pos]=await loadTile(z,x+dx,y+dy)}
+    catch(error){if(error?.name==='AbortError')throw error}
+    done.add(pos)
+   }))
+  }
+  merge(windows)
+  if([...blocks].every(block=>{
+   const left=block%8,top=Math.floor(block/8)*32
+   for(let y=top;y<top+32;y++)if(covered[y*8+left]!==0xffffffff)return false
+   return true
+  }))return output
+  return Object.assign(output,{covered,
+   async fill(needed){
+    const rects=routingWindows(blocks,needed,true)
+    if(!rects.length)return
+    await inputs(rects)
+    const touched=new Set()
+    for(const rect of rects)for(let by=rect.top;by<rect.bottom;by++)for(let bx=rect.left;bx<rect.right;bx++){
+     const block=by*8+bx
+     if(blocks.has(block)&&bx*32<rect.x1&&(bx+1)*32>rect.x0&&by*32<rect.y1&&(by+1)*32>rect.y0)touched.add(block)
+    }
+    const data=await compute(touched,rects,true)
+    merge(rects,data)
+   },
+   async restore(){
+    const rects=routingWindows(blocks,null)
+    await inputs(rects)
+    const full=await compute(blocks)
+    output.heights.set(full.heights)
+    output.grades.set(full.grades)
+    covered.fill(0xffffffff)
+   },
+  })
  }
  if (!previousPass) return compute(blocks)
  const centre = tiles[4]
@@ -543,7 +614,213 @@ function windowCover(blocks) {
  return result
 }
 
-export async function computeRoutingField(input, z, y, blocks, pause, packed = false) {
+// An edge's sampled coordinates stay between its two computed pixel
+// endpoints. Save a rectangle of possible bilinear corners in each block.
+export function collectSampleBounds(corridor,tiles,size,samples){
+ const mask=size-1,clampY=y=>Math.max(0,Math.min(mask,y))
+ const points=samples?samples.map((sample,i)=>sample&&[
+  sample.left>=0?sample.left+sample.fx:((corridor.nodes[i][0]+180)/360)*size-.5,
+  sample.top+sample.fy,
+ ]):
+  corridor.nodes.map(([lon,lat])=>Math.abs(lat)>85.05112878?null:
+   [((lon+180)/360)*size-.5,clampY((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*size/2-.5)])
+
+ const keyed=new Map()
+ for(const tile of tiles.values()){
+  tile.bounds=new Int16Array(64*4).fill(-1)
+  keyed.set(tile.ty*65536+tile.tx,tile)
+ }
+ const mark=(left,right,top,bottom)=>{
+  for(let row=top>>5;row<=bottom>>5;row++)for(let col=left>>5;col<=right>>5;col++){
+   const bx=col<<5,by=row<<5,x=bx&mask
+   const tile=keyed.get((by>>8)*65536+(x>>8))
+   const block=((by&255)>>5)*8+((x&255)>>5)
+   if(!tile?.blocks?.has(block))continue
+   const dx=x&255,dy=by&255,i=4*block,bounds=tile.bounds
+   const l=dx+Math.max(0,left-bx),r=dx+Math.min(32,right-bx+1)
+   const t=dy+Math.max(0,top-by),b=dy+Math.min(32,bottom-by+1)
+   if(bounds[i]<0){
+    bounds[i]=l;bounds[i+1]=r;bounds[i+2]=t;bounds[i+3]=b
+   }else{
+    bounds[i]=Math.min(bounds[i],l);bounds[i+1]=Math.max(bounds[i+1],r)
+    bounds[i+2]=Math.min(bounds[i+2],t);bounds[i+3]=Math.max(bounds[i+3],b)
+   }
+  }
+ }
+ const {gridIndices,indexByCell,rows,columns}=corridor
+ for(let i=0;i<points.length;i++){
+  const a=points[i]
+  if(!a)continue
+  const x=Math.floor(a[0]),y=Math.floor(a[1])
+  mark(x,x+1,y,clampY(y+1))
+  const cell=gridIndices?.[i]??i,col=Math.floor(cell/rows),row=cell%rows
+  for(let dc=0;dc<=1;dc++)for(let dr=dc?-1:1;dr<=1;dr++){
+   if(col+dc>=columns||row+dr<0||row+dr>=rows)continue
+   const next=cell+dc*rows+dr,b=points[indexByCell?indexByCell.get(next):next]
+   if(!b)continue
+   const dy=b[1]-a[1],ay=b[1]-dy,by=a[1]+dy
+   const lowY=Math.floor(Math.min(a[1],b[1],ay,by))
+   const highY=clampY(Math.floor(Math.max(a[1],b[1],ay,by))+1)
+   let dx=b[0]-a[0]
+   if(Math.abs(dx)<=size/2){
+    // The rounded reverse endpoint can differ from the forward start.
+    const ax=b[0]-dx,bx=a[0]+dx
+    mark(Math.floor(Math.min(a[0],b[0],ax,bx)),Math.floor(Math.max(a[0],b[0],ax,bx))+1,lowY,highY)
+   }else{
+    // Keep both reference coordinates when crossing the world seam.
+    dx+=dx>0?-size:size
+    const ax=b[0]-dx,bx=a[0]+dx
+    mark(Math.floor(Math.min(a[0],bx)),Math.floor(Math.max(a[0],bx))+1,lowY,highY)
+    mark(Math.floor(Math.min(b[0],ax)),Math.floor(Math.max(b[0],ax))+1,lowY,highY)
+   }
+  }
+ }
+}
+
+const clipArea=rect=>rect?(rect.x1-rect.x0+2*HALO)*(rect.y1-rect.y0+2*HALO):0
+function clipRect(rect,bounds){
+ let x0=TILE,y0=TILE,x1=0,y1=0
+ for(let y=rect.top;y<rect.bottom;y++)for(let x=rect.left;x<rect.right;x++){
+  const index=4*(y*BLOCKS+x)
+  if(bounds[index]<0)continue
+  x0=Math.min(x0,bounds[index]);x1=Math.max(x1,bounds[index+1])
+  y0=Math.min(y0,bounds[index+2]);y1=Math.max(y1,bounds[index+3])
+ }
+ if(x0>=x1||y0>=y1)return null
+ // Keep the rectangular smoother on its standard-sized path even for a
+ // one-pixel output. The additional pixel stays inside the original window.
+ if(x1-x0===1){
+  if(x1<rect.right*ROUTING_BLOCK)x1++
+  else x0--
+ }
+ if(y1-y0===1){
+  if(y1<rect.bottom*ROUTING_BLOCK)y1++
+  else y0--
+ }
+ return {...rect,x0,y0,x1,y1}
+}
+
+export function routingWindows(blocks,bounds,split=false){
+ const plan=windowCover(blocks)
+ if(!bounds)return plan.map(rect=>({...rect,x0:rect.left*ROUTING_BLOCK,x1:rect.right*ROUTING_BLOCK,
+  y0:rect.top*ROUTING_BLOCK,y1:rect.bottom*ROUTING_BLOCK}))
+ const clipped=[]
+ for(const rect of plan){
+  const initial=clipRect(rect,bounds)
+  if(!initial)continue
+  let best=[initial],cost=clipArea(initial)
+  if(split){
+   const compare=(a,b)=>{
+    a=clipRect(a,bounds);b=clipRect(b,bounds)
+    const work=clipArea(a)+clipArea(b)
+    if(work<cost){best=[a,b].filter(Boolean);cost=work}
+   }
+   for(let x=rect.left+1;x<rect.right;x++)compare({...rect,right:x},{...rect,left:x})
+   for(let y=rect.top+1;y<rect.bottom;y++)compare({...rect,bottom:y},{...rect,top:y})
+  }
+  clipped.push(...best)
+ }
+ return clipped
+}
+
+// Keep exactly the original available halo inputs that these padded
+// windows intersect. Several such routing quarters share one native image.
+function windowHalo(blocks,windows) {
+ const full=requiredHalo(blocks),needed=new Set([4])
+ for(const i of full){
+  const [dx,dy]=neighbours[i]
+  if(windows.some(rect=>rect.x0-HALO<(dx+1)*TILE&&rect.x1+HALO>dx*TILE&&
+   rect.y0-HALO<(dy+1)*TILE&&rect.y1+HALO>dy*TILE))needed.add(i)
+ }
+ return needed
+}
+
+export function clippedNativePlan(z,requests,skipUnused) {
+ const native=new Map(),width=2**z
+ for(const tile of requests){
+  const {tx,ty,blocks,windows}=tile
+  tile.halo=skipUnused?windowHalo(blocks,windows):requiredHalo(blocks)
+  for(const i of tile.halo){
+   const [dx,dy]=neighbours[i]
+   if(ty+dy<0||ty+dy>=width)continue
+   let bottom=-Infinity
+   for(const rect of windows){
+    if(rect.x0-HALO>=(dx+1)*TILE||rect.x1+HALO<=dx*TILE||
+       rect.y0-HALO>=(dy+1)*TILE||rect.y1+HALO<=dy*TILE)continue
+    bottom=Math.max(bottom,Math.min((dy+1)*TILE,rect.y1+HALO))
+   }
+   const nativeTop=((ty+dy)%2-dy)*TILE
+   // The aligned native resampler also reads the next source row.
+   const rows=Math.min(512,nativeTop+bottom+1)
+   const key=sourceKeyOf(z,tx+dx,ty+dy)
+   if(rows>0)native.set(key,Math.max(native.get(key)??0,rows))
+  }
+ }
+ const full=planNativeRows(z,requests,false)
+ // Envelope windows can include gaps. They add no input dependency beyond
+ // the original plan. Retained nonessential inputs keep the ordinary rows.
+ for(const key of native.keys())if(!full.has(key))native.delete(key)
+ for(const [key,rows] of full){
+  if(native.has(key))native.set(key,Math.min(rows,native.get(key)))
+  else if(!skipUnused)native.set(key,rows)
+ }
+ return native
+}
+
+
+// Retained inputs keep their original row counts, including the rows
+// potentially read after search. Only a wholly unused native key is deferred.
+export function finalHaloPlan(z,requests) {
+ const needed=clippedNativePlan(z,requests,true)
+ const full=planNativeRows(z,requests,false)
+ const retained=new Map([...full].filter(([key])=>needed.has(key)))
+ for(const tile of requests){
+  const {tx,ty,blocks}=tile
+  const edge=requiredHalo(blocks),omitted=[]
+  for(const i of edge){
+   const [dx,dy]=neighbours[i]
+   if(i!==4&&ty+dy>=0&&ty+dy<2**z&&!needed.has(sourceKeyOf(z,tx+dx,ty+dy))){
+    edge.delete(i)
+    omitted.push([dx,dy])
+   }
+  }
+  tile.halo=edge
+  if(omitted.length)tile.omitted=omitted
+ }
+ return retained
+}
+
+// Concatenate the required padded rectangles, with the same edge fallback
+// as padHeights. Every rectangle is an independent smoother input.
+export function packRecoveryWindows(tiles,rects){
+ const count=rects.reduce((total,r)=>total+(r.x1-r.x0+2*HALO)*(r.y1-r.y0+2*HALO),0)
+ const input=new Float32Array(count),centre=tiles[4]
+ let offset=0
+ for(const {x0,x1,y0,y1} of rects){
+  const left=x0-HALO,top=y0-HALO,right=x1+HALO,width=right-left
+  for(let y=top;y<y1+HALO;y++){
+   const ty=y<0?-1:y>=TILE?1:0
+   const rawY=(y-ty*TILE)*TILE
+   const centreY=Math.min(TILE-1,Math.max(0,y))*TILE
+   for(let x=left;x<right;){
+    const tx=x<0?-1:x>=TILE?1:0
+    const end=Math.min(right,(tx+1)*TILE),raw=tiles[(ty+1)*3+tx+1]
+    const destination=offset+(y-top)*width+x-left
+    if(raw){
+     const first=rawY+x-tx*TILE
+     input.set(raw.subarray(first,first+end-x),destination)
+    }else if(tx){
+     input.fill(centre[centreY+(tx<0?0:TILE-1)],destination,destination+end-x)
+    }else input.set(centre.subarray(centreY+x,centreY+end),destination)
+    x=end
+   }
+  }
+  offset+=width*(y1-y0+2*HALO)
+ }
+ return input
+}
+
+async function computeWholeRoutingField(input, z, y, blocks, pause, packed = false) {
  const stride = TILE + 2 * HALO
  const output = createRoutingField(blocks, packed)
  const {heights, grades, blockOffsets} = output
@@ -578,6 +855,66 @@ export async function computeRoutingField(input, z, y, blocks, pause, packed = f
    for (let row = offsetY; row < offsetY + ROUTING_BLOCK; row++) {
     const scale = 1 / (8 * spacing[row + HALO])
     for (let col = offsetX; col < offsetX + ROUTING_BLOCK; col++) {
+     const i = blockOffsets ? blockOffsets[block] + (row - offsetY) * ROUTING_BLOCK + col - offsetX : row * TILE + col
+     const p = (row - top + HALO) * width + col - left + HALO
+     const a = smoothed[p-width-1], b = smoothed[p-width], c = smoothed[p-width+1]
+     const d = smoothed[p-1], e = smoothed[p+1]
+     const f = smoothed[p+width-1], g = smoothed[p+width], h = smoothed[p+width+1]
+     heights[i] = smoothed[p]
+     grades[i] = Math.hypot((c+2*e+h)-(a+2*d+f), (f+2*g+h)-(a+2*b+c)) * scale
+    }
+   }
+  }
+ }
+ return output
+}
+
+// An original-grid vertex on the winning path is retained by refinement.
+// Test only the blocks containing its four bilinear corners. Extra block
+// padding in the final pass can only increase this required row count.
+export async function computeRoutingField(input,z,y,blocks,pause,packed=false,windows=null,direct=false) {
+ if(!windows)return computeWholeRoutingField(input,z,y,blocks,pause,packed)
+ return computeClippedRoutingField(input,z,y,blocks,pause,packed,windows,direct)
+}
+
+async function computeClippedRoutingField(input,z,y,blocks,pause,packed,windows,direct) {
+ const stride = TILE + 2 * HALO
+ const output = createRoutingField(blocks, packed)
+ const {heights, grades, blockOffsets} = output
+ if(blockOffsets){heights.fill(NaN);grades.fill(NaN)}
+ const spacing = Float32Array.from({length: stride}, (_, row) => groundSpacing(z, y * TILE + row - HALO))
+ let nextYield = performance.now() + 10
+ let nextInput=0
+ for (const rect of windows) {
+  const left=rect.x0,top=rect.y0
+  const width=rect.x1-left+2*HALO,height=rect.y1-top+2*HALO
+  const window=direct?input.subarray(nextInput,nextInput+width*height):new Float32Array(width*height)
+  if(direct)nextInput+=width*height
+  else for(let row=0;row<height;row++){
+   const offset=(top+row)*stride+left
+   window.set(input.subarray(offset,offset+width),row*width)
+  }
+  const generator = smoothingSteps(window, width, spacing.subarray(top, top + height), undefined, height)
+  let step = generator.next()
+  while (!step.done) {
+   if (pause && performance.now() >= nextYield) {
+    await pause()
+    nextYield = performance.now() + 10
+   }
+   step = generator.next()
+  }
+  const smoothed = step.value
+  // The halo covers the full stencil dependency, so each requested pixel
+  // is identical to its value in a standalone block. Keep gaps unavailable
+  // to the router even when the window included them.
+  for (let by = rect.top; by < rect.bottom; by++) for (let bx = rect.left; bx < rect.right; bx++) {
+   const block = by * BLOCKS + bx
+   if (!blocks.has(block)) continue
+   const offsetX = bx * ROUTING_BLOCK, offsetY = by * ROUTING_BLOCK
+   const endRow=Math.min(rect.y1,offsetY+ROUTING_BLOCK),endCol=Math.min(rect.x1,offsetX+ROUTING_BLOCK)
+   for (let row=Math.max(top,offsetY);row<endRow;row++) {
+    const scale=1/(8*spacing[row+HALO])
+    for (let col=Math.max(left,offsetX);col<endCol;col++) {
      const i = blockOffsets ? blockOffsets[block] + (row - offsetY) * ROUTING_BLOCK + col - offsetX : row * TILE + col
      const p = (row - top + HALO) * width + col - left + HALO
      const a = smoothed[p-width-1], b = smoothed[p-width], c = smoothed[p-width+1]

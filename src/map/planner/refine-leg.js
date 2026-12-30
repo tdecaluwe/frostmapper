@@ -122,6 +122,7 @@ export function makeSegmentScorer(corridor, field, weights) {
   }
   return Number.isFinite(cost) ? {cost, length} : null
  }
+ score.reset = value => {samples=value}
  score.samples = () => samples
  return score
 }
@@ -148,10 +149,12 @@ export function refineLeg(path, field, corridor, weights) {
 
 export async function refineLegInWorker(path, field, corridor, weights, pause, cancelled, deferRelaxation=false) {
  let deadline = performance.now() + 12
- const work = refine(path, field, corridor, weights, () => pause && performance.now() >= deadline, deferRelaxation)
+ const run=field.resumePixels?refineWithCoverage:refine
+ const work = run(path, field, corridor, weights, () => pause && performance.now() >= deadline, deferRelaxation)
  for (let step = work.next(); ; step = work.next()) {
   if (step.done) return step.value
-  await pause()
+  if(step.value)await step.value
+  else await pause()
   if (cancelled()) return null
   deadline = performance.now() + 12
  }
@@ -213,7 +216,7 @@ function* pullString(path, score, checkpoint) {
  return result
 }
 
-function* relax(path, score, spacing, checkpoint) {
+function* relax(path, score, spacing, checkpoint, beforeRelax) {
  // Points at most `spacing` apart, keeping every vertex.
  const points = [path[0]]
  for (let i = 1; i < path.length; i++) {
@@ -223,6 +226,7 @@ function* relax(path, score, spacing, checkpoint) {
   for (let k = 1; k < steps; k++) points.push(at(k / steps))
   points.push(path[i])
  }
+ if(beforeRelax)yield beforeRelax(points)
  if (points.length <= 2) return points
  const costs = new Float64Array(points.length - 1)
  for (let i = 0; i + 1 < points.length; i++) {
@@ -265,6 +269,82 @@ function* relax(path, score, spacing, checkpoint) {
  }
  kept.push(points.at(-1))
  return kept
+}
+
+function* refineWithCoverage(path, field, corridor, weights, checkpoint) {
+ if (path.length <= 2) return path
+ const scorer=makeSegmentScorer(corridor,field,weights)
+ function score(a,b){
+  const reserved=scorer.samples()
+  try{return scorer(a,b)}
+  catch(error){
+   const reply=field.resumePixels(error,a,b)
+   if(!reply)throw error
+   if(reply.blocked)return null
+   scorer.reset(reserved)
+   return reply
+  }
+ }
+ score.samples=scorer.samples
+ const pulled = yield* pullStringSparse(path, score, checkpoint)
+ const spacing=Math.max(2*field.traceSpacing,Math.min(corridor.spacing??10,10))
+ const budget=scorer.samples()
+ let smooth
+ try{
+  smooth=yield* relax(pulled,scorer,spacing,checkpoint,field.beforeRelax)
+ }catch(error){
+  if(!field.isDeferred(error))throw error
+  scorer.reset(budget)
+  yield field.restoreFinalBounds()
+  smooth=yield* relax(pulled,scorer,spacing,checkpoint)
+ }
+ // Draw longer geodesic segments faithfully even in curved map projections.
+ return smooth.flatMap((point, i) => {
+  if (!i) return [point]
+  const a = smooth[i - 1]
+  const steps = Math.max(1, Math.ceil(directLeg(a, point, 1).length / 1000))
+  return directLeg(a, point, steps).points.slice(1)
+ })
+}
+
+function* pullStringSparse(path, score, checkpoint) {
+ // Cost of the path itself from its start, edge by edge.
+ const prefix = new Float64Array(path.length)
+ for (let i = 1; i < path.length; i++) {
+  if (checkpoint()) yield
+  let edge = score(path[i - 1], path[i])
+  while(edge?.pending){yield edge.pending; edge=score(path[i - 1], path[i])}
+  if (!edge) return path // A gap in the elevation samples: keep the grid path.
+  prefix[i] = prefix[i - 1] + edge.cost
+ }
+ const last = path.length - 1
+ const reaches = function* (i, j) {
+  if (j === i + 1) return true
+  if (score.samples() > SAMPLE_BUDGET) return false
+  let segment = score(path[i], path[j])
+  while(segment?.pending){yield segment.pending; segment=score(path[i], path[j])}
+  return segment !== null && segment.cost <= prefix[j] - prefix[i] + 1e-9 * Math.max(1, prefix[j])
+ }
+ const result = [path[0]]
+ for (let i = 0; i < last;) {
+  if (checkpoint()) yield
+  let j
+  if (yield* reaches(i, last)) j = last
+  else {
+   let good = i + 1, step = 1
+   while (good + step <= last && (yield* reaches(i, good + step))) { good += step; step *= 2 }
+   let bad = Math.min(last, good + step)
+   while (bad - good > 1) {
+    const middle = (good + bad) >> 1
+    if (yield* reaches(i, middle)) good = middle
+    else bad = middle
+   }
+   j = good
+  }
+  result.push(path[j])
+  i = j
+ }
+ return result
 }
 
 // Distance in metres from p to the line a–b (local plane).
