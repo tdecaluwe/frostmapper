@@ -130,10 +130,10 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=route-compulsory-cut-gpu-dense-prefix-budget-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=route-compulsory-cut-gpu-exact-cached-masks-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=route-compulsory-cut-coarse-page-wave-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=route-compulsory-cut-gpu-exact-cached-masks-v1'
 addSteepnessLayer(map,contourReprojection)
 import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=route-compulsory-cut-coarse-page-wave-v1'
 addWinterSunLayer(map,contourReprojection)

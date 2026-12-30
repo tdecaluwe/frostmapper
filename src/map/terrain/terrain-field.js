@@ -22,7 +22,7 @@
 // obtained. A neighbour tile that cannot be loaded repeats the tile's edge.
 import {FEATURE_SMOOTHING} from './smoothing.js?v=route-normal-rolling64default-v1'
 import {SLOPE_HALO,padHeights,slopeFieldSteps} from './slope.js?v=route-normal-rolling64default-v1'
-import {createSlopeGpu} from './slope-gpu.js?v=route-normal-rolling64default-v1'
+import {createSlopeGpu,slopeMask} from './slope-gpu.js?v=route-compulsory-cut-gpu-exact-cached-masks-v1'
 import {elevation as workerElevation} from './elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
 import {IndexedDBStore,MemoryStore} from '../../tiles/stores.js?v=terrain-cache-reads-v1'
 
@@ -35,6 +35,8 @@ const NEIGHBOURS=[-1,0,1].flatMap(dy=>[-1,0,1].map(dx=>[dx,dy]))
 // ── Encoding: heights in steps of at least 5 cm above the tile's lowest
 // point, slopes as angles in 1/65534 of 90°; 65535 = missing. 256 KB a tile.
 const MISSING=65535,ANGLE_STEP=Math.PI/2/65534
+const PARTIAL_VERSION=TERRAIN_VERSION+'/gpu-blocks-1'
+const BLOCK_WORDS=2048
 export function encodeField({heights,grades}){
  let low=Infinity,high=-Infinity
  for(const h of heights)if(h===h){if(h<low)low=h;if(h>high)high=h}
@@ -56,6 +58,156 @@ export function decodeField({base,step,heights,angles}){
  return {heights:h,grades:g}
 }
 
+function eachSparsePixel(block,visit) {
+ const x=(block%8)*32,y=(block>>3)*32
+ for(let dy=0;dy<32;dy++)for(let dx=0;dx<32;dx++)visit((y+dy)*256+x+dx)
+}
+
+function maskedFieldPlan(centre,requested){
+ const lows=new Float32Array(64).fill(Infinity),highs=new Float32Array(64).fill(-Infinity)
+ for(let i=0;i<centre.length;i++){
+  const h=centre[i]
+  if(!Number.isFinite(h)||Math.abs(h)>32768)return null
+  const b=(i>>13)*8+((i&255)>>5)
+  if(h<lows[b])lows[b]=h
+  if(h>highs[b])highs[b]=h
+ }
+ const rawLow=Math.min(...lows),rawHigh=Math.max(...highs),delta=FEATURE_SMOOTHING.maxChange
+ const upperMin=Math.fround(rawLow+delta),lowerMax=Math.fround(rawHigh-delta)
+ const fixed=(Math.fround(rawHigh+delta)-Math.fround(rawLow-delta))/65534<=.05
+ const blocks=new Set(requested)
+ for(let b=0;b<64;b++)if(Math.fround(lows[b]-delta)<=upperMin||
+  (!fixed&&Math.fround(highs[b]+delta)>=lowerMax))blocks.add(b)
+ const mask=slopeMask(blocks)
+ if(mask.paddedCount>220)return null
+ return {blocks,mask,fixed}
+}
+
+function decodeMaskedField(raw,requested,plan,delta){
+ let low=Infinity,high=-Infinity
+ // GPU groups are packed. Iterate spatial rows in order so extrema that
+ // tie, including differently signed zeros, follow the dense codec.
+ const {offsets}=raw
+ for(let y=0;y<256;y++){
+  const groupRow=(y>>4)*16,rowOffset=(y&15)*16
+  for(let x=0;x<16;x++){
+   const group=offsets[groupRow+x]
+   if(group<0)continue
+   const start=group+rowOffset
+   for(let i=start;i<start+16;i++){
+    const h=raw.heights[i]
+    if(h<low)low=h
+    if(h>high)high=h
+   }
+  }
+ }
+ if(low===Infinity)return null
+ const step=plan.fixed ? .05 : Math.max(.05,(high-low)/65534)
+ const field={heights:new Float32Array(65536).fill(NaN),grades:new Float32Array(65536).fill(NaN),
+  sparse:true,base:low,step,covered:new Set()}
+ return writeMaskedBlocks(field,raw,requested,delta)
+}
+
+function writeMaskedBlocks(field,raw,requested,delta){
+ const {heights,grades,base,step,covered}=field
+ for(const b of requested){
+  const codes=delta?new Uint16Array(BLOCK_WORDS):null
+  let cursor=0
+  eachSparsePixel(b,i=>{
+   const group=raw.offsets[(i>>12)*16+((i&255)>>4)]
+   if(group<0)throw Error('Missing output group in a masked terrain block')
+   const p=group+((i>>8)&15)*16+(i&15)
+   const h=raw.heights[p],g=raw.grades[p]
+   const h16=h===h ? Math.round((h-base)/step)&65535 : MISSING
+   const a16=g===g ? Math.round(Math.atan(g)/ANGLE_STEP)&65535 : MISSING
+   if(codes){codes[cursor*2]=h16;codes[cursor*2+1]=a16;cursor++}
+   heights[i]=h16===MISSING?NaN:base+h16*step
+   grades[i]=a16===MISSING?NaN:Math.tan(a16*ANGLE_STEP)
+  })
+  if(codes)delta.set(b,codes)
+ }
+ for(const b of requested)covered.add(b)
+ return field
+}
+
+// Each record identifies one verified, immutable input snapshot. A delta
+// from a later GPU dispatch may extend only the record that seeded it.
+function readPartialTerrain(record){
+ if(record?.version!==PARTIAL_VERSION)return null
+ const v=record.value
+ if(!v||typeof v.token!=='string'||!Number.isFinite(v.base)||!Number.isFinite(v.step)||v.step<.05||
+  !(v.blocks instanceof Uint8Array)||!v.blocks.length||v.blocks.length>64||
+  !(v.codes instanceof Uint16Array)||v.codes.length!==v.blocks.length*BLOCK_WORDS)return null
+ const covered=new Set(v.blocks)
+ if(covered.size!==v.blocks.length||v.blocks.some(b=>b>=64))return null
+ return v
+}
+
+function decodePartialTerrain(record,requested){
+ const value=readPartialTerrain(record)
+ if(!value)return null
+ const covered=new Set(value.blocks)
+ if([...requested].some(b=>!covered.has(b)))return null
+ const {base,step,codes}=value
+ const heights=new Float32Array(65536).fill(NaN),grades=new Float32Array(65536).fill(NaN)
+ for(const [j,b] of value.blocks.entries()){
+  let cursor=j*BLOCK_WORDS
+  eachSparsePixel(b,i=>{
+   const h=codes[cursor++],a=codes[cursor++]
+   heights[i]=h===MISSING?NaN:base+h*step
+   grades[i]=a===MISSING?NaN:Math.tan(a*ANGLE_STEP)
+  })
+ }
+ return {base,step,heights,grades,covered,sparse:true}
+}
+
+function extendPartialTerrain(record,state,delta){
+ const prior=record?readPartialTerrain(record):null
+ if(record&&(!prior||prior.token!==state.token||!Object.is(prior.base,state.base)||!Object.is(prior.step,state.step)))return null
+ if(!delta.size||[...delta.keys()].some(b=>b<0||b>=64||prior?.blocks.includes(b)))return null
+ const blocks=Uint8Array.from([...(prior?.blocks??[]),...delta.keys()])
+ const codes=new Uint16Array(blocks.length*BLOCK_WORDS)
+ if(prior)codes.set(prior.codes)
+ let cursor=prior?.codes.length??0
+ for(const values of delta.values()){
+  if(!(values instanceof Uint16Array)||values.length!==BLOCK_WORDS)return null
+  codes.set(values,cursor)
+  cursor+=BLOCK_WORDS
+ }
+ return {version:PARTIAL_VERSION,value:{...state,blocks,codes},bytes:codes.byteLength+blocks.byteLength+64}
+}
+
+async function savePatch(ctx,entry,delta){
+ const {store,key,partialKey,state,owner}=entry.partial
+ const lock=acquire('frostmapper-terrain/'+key)
+ let release
+ try{release=await ctx.wait(lock)}
+ catch(error){lock.then(unlock=>unlock(),()=>{});throw error}
+ try{
+  const [dense,previous]=await ctx.wait(Promise.all([store.get(key),store.get(partialKey)]))
+  if(dense?.version===TERRAIN_VERSION||!previous)return
+  const record=extendPartialTerrain(previous,state,delta)
+  if(record)await ctx.wait(store.put(partialKey,record,{owner}))
+ }finally{release()}
+}
+
+export async function recoverMaskedBlocks(ctx,entry,field,blocks){
+ if(!entry||!blocks?.size||[...blocks].some(b=>field.covered.has(b)))return false
+ try{
+  const mask=slopeMask(blocks)
+  const raw=await ctx.wait(entry.engine.field(entry.padded,entry.z,entry.y,undefined,mask))
+  const delta=entry.partial?new Map():null
+  writeMaskedBlocks(field,raw,blocks,delta)
+  if(delta){
+   try{await savePatch(ctx,entry,delta)}catch(error){ctx.signal.throwIfAborted()}
+  }
+  return true
+ }catch(error){
+  ctx.signal.throwIfAborted()
+  return false
+ }
+}
+
 // ── Device: one per context (this worker, or the page).
 const devices=new Map()
 // Only when asked for (see above). It computes in chunks; `pause` (a job's
@@ -75,7 +227,7 @@ export function terrainDevice(kind='auto',{allowSoftware=false}={}){
  const cached=devices.get(key)
  if(cached)return cached.then(device=>device.lost?(devices.delete(key),terrainDevice(kind,{allowSoftware})):device)
  const starting=createSlopeGpu({allowFallbackAdapter:allowSoftware}).then(gpu=>{
-  return {kind:'gpu',get lost(){return gpu.lost},field:(padded,z,y)=>gpu.field(padded,z,y)}
+  return {kind:'gpu',get lost(){return gpu.lost},field:(padded,z,y,pause,mask)=>gpu.field(padded,z,y,mask)}
  },error=>{throw Object.assign(new Error(UNAVAILABLE+error.message),{name:'TerrainUnavailable'})})
  devices.set(key,starting)
  return starting
@@ -103,7 +255,7 @@ const acquire=name=>globalThis.navigator?.locks
  * asking pool job's (waits release its worker; 'page' context goes through
  * it); `elevation(z, x, y, ctx, owner)` loads heights (default: this
  * worker's loader); `store` defaults to the shared IndexedDB one. */
-export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='worker',allowSoftware=false,elevation=workerElevation,store=terrainStore(),computeCPU,warmRaw}={}){
+export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='worker',allowSoftware=false,elevation=workerElevation,store=terrainStore(),computeCPU,warmRaw,gpuBlocks,gpuRecovery,partialKeys}={}){
  const n=2**z
  x=((x%n)+n)%n
  if(context==='page'&&ctx?.request)return ctx.request('terrain-field',{z,x,y,owner,device,allowSoftware})
@@ -124,6 +276,19 @@ export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='work
   // Another worker may have stored it while this one waited.
   const done=await fromStore()
   if(done)return done
+  const partialKey='route-partial/'+key
+  const partialAllowed=partialKeys&&device!=='cpu'&&gpuBlocks?.size&&gpuBlocks.size<48
+  if(partialAllowed){
+   try{
+    const previous=await wait(store.get(partialKey))
+    if(previous)partialKeys.add(key)
+    const reused=decodePartialTerrain(previous,gpuBlocks)
+    if(reused){
+     store.touch?.(partialKey,owner)
+     return reused
+    }
+   }catch(error){ctx?.signal?.throwIfAborted()}
+  }
   if(device==='cpu'&&warmRaw)
    warmRaw(z,[[x,y],...NEIGHBOURS.filter(([dx,dy])=>(dx||dy)&&y+dy>=0&&y+dy<n).map(([dx,dy])=>[x+dx,y+dy])])
   const neighbour=(dx,dy)=>y+dy<0||y+dy>=n?null
@@ -136,12 +301,44 @@ export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='work
   const pause=ctx?.yield??(async()=>{})
   await pause()
   const padded=padHeights(tiles,SLOPE_HALO)
+  if(engine.kind==='gpu'&&gpuBlocks?.size&&gpuBlocks.size<48){
+   const plan=maskedFieldPlan(centre,gpuBlocks)
+   if(plan){
+    try{
+     const raw=await wait(engine.field(padded,z,y,undefined,plan.mask))
+     const delta=partialAllowed?new Map():null
+     const partial=decodeMaskedField(raw,gpuBlocks,plan,delta)
+     if(partial){
+      let persisted
+      if(delta&&globalThis.crypto?.randomUUID){
+       const state={token:crypto.randomUUID(),base:partial.base,step:partial.step}
+       const record=extendPartialTerrain(null,state,delta)
+       if(record)try{
+        await wait(store.put(partialKey,record,{owner}))
+        partialKeys.add(key)
+        persisted={store,key,partialKey,state,owner}
+       }catch(error){ctx?.signal?.throwIfAborted()}
+      }
+      if(gpuRecovery){
+       // Keep at most 8 MiB of the original, already validated padded data.
+       const limit=Math.floor(8*1024*1024/padded.byteLength)
+       gpuRecovery.set(partial,{padded,engine,z,y,partial:persisted})
+       while(gpuRecovery.size>limit)gpuRecovery.delete(gpuRecovery.keys().next().value)
+      }
+      return partial
+     }
+    }catch(error){ctx?.signal?.throwIfAborted()}
+   }
+  }
   const field=engine.kind==='cpu'
   ? await computeCPU?.(padded,z,y) ?? await engine.field(padded,z,y,ctx?.yield)
   : await wait(engine.field(padded,z,y,ctx?.yield))
   await pause()
   const encoded=encodeField(field)
   await wait(store.put(key,{version:TERRAIN_VERSION,value:encoded,bytes:4*65536},{owner}))
+  if(partialKeys?.delete(key)){
+   try{await wait(store.delete(partialKey))}catch(error){ctx?.signal?.throwIfAborted()}
+  }
   return remember(key,decodeField(encoded))
  }finally{release()}
 }

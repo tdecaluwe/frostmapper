@@ -10,7 +10,7 @@ import {isDirect} from './cost.js?v=route-scorer-combined-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scorer-combined-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
 import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-gpu-dense-prefix-budget-v1'
-import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-compulsory-cut-compact-prefix-main-v1'
+import {isTerrainUnavailable, recoverMaskedBlocks, smoothedField} from '../terrain/terrain-field.js?v=route-compulsory-cut-gpu-exact-cached-masks-v1'
 
 const legs = new Map()
 const MAX_COARSE_PASSES = 4
@@ -54,9 +54,10 @@ async function smoothedTile(loadTile, z, x, y, cache = cacheFor(loadTile)) {
 // slope from the bilinear surface. `zoom` asks for that DEM zoom instead of
 // the one matching the node spacing (still lowered to stay within the tile
 // budget).
-export async function terrain(corridor, cancelled, loadTile, smooth = true, smoothed, zoom, loadFineField, prefetch, planCoarse) {
+export async function terrain(corridor, cancelled, loadTile, smooth = true, smoothed, zoom, loadFineField, prefetch, planCoarse, maskedGPU, maskedZoom) {
  const {nodes, spacing} = corridor
  const {z, size, tiles, locate, samples} = terrainGrid(corridor, zoom)
+ if (z === maskedZoom && !loadFineField && maskedGPU) loadFineField=maskedGPU
  if (loadFineField) collectRoutingBlocks(tiles, samples, spacing, size)
  const requests = [...tiles.values()]
  if(loadFineField)loadFineField.planRows?.(z,requests)
@@ -64,7 +65,7 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
  const warmTerminal = z === MAX_TERRAIN_ZOOM - 1 ? prefetch?.() : null
  let cursor = 0
  const nextRequest = loadFineField?.admit?.(z, requests) ?? (() => requests[cursor++])
- const loading = Promise.all(Array.from({length: Math.min(loadFineField ? 16 : 8, requests.length)}, async () => {
+ const loading = Promise.all(Array.from({length: Math.min(loadFineField && loadFineField!==maskedGPU ? 16 : 8, requests.length)}, async () => {
   while (!cancelled()) {
    const tile = nextRequest()
    if (!tile) break
@@ -78,6 +79,15 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
  }))
  if (typeof warmTerminal === 'function') warmTerminal()
  await loading
+ const hasSparse=requests.some(tile=>tile.data?.sparse)
+ const missing=new Map()
+ const markSparseMiss=(...samples)=>{
+  for(const [field,index] of samples){
+   if(!field?.sparse||(Number.isFinite(field.heights[index])&&Number.isFinite(field.grades[index])))continue
+   if(!missing.has(field))missing.set(field,new Set())
+   missing.get(field).add((index>>13)*8+((index&255)>>5))
+  }
+ }
  const heights = new Float64Array(samples.length).fill(NaN)
  const grades = new Float64Array(samples.length).fill(NaN)
  const read = sample => {
@@ -85,7 +95,10 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
   const {fx, fy, metersPerPixel} = sample
   const [a, b, c, d] = sample.pixels.map(([tile, index]) => tile?.data?.heights[fieldSampleIndex(tile?.data, index)])
   const height = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
-  if (!Number.isFinite(height)) return null
+  if (!Number.isFinite(height)) {
+   if(hasSparse)markSparseMiss(...sample.pixels.map(([tile,index])=>[tile?.data,index]))
+   return null
+  }
   if (sample.pixels.every(([tile]) => tile?.data?.grades)) {
    const [ga, gb, gc, gd] = sample.pixels.map(([tile, index]) => tile.data.grades[fieldSampleIndex(tile.data, index)])
    return {height, grade: 100 * ((ga * (1 - fx) + gb * fx) * (1 - fy) + (gc * (1 - fx) + gd * fx) * fy)}
@@ -106,7 +119,53 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
  // the smallest local spacing so this remains conservative at high latitude.
  const pixelSpacing = samples.reduce((min, sample) => sample ? Math.min(min, sample.metersPerPixel) : min, Infinity)
  const field = {heights, grades, traceSpacing: Math.min(spacing, pixelSpacing) / 2, sample: point => read(locate(point))}
- if (smooth) Object.assign(field, pixelSampler(tiles, size))
+ if (smooth) Object.assign(field, pixelSampler(tiles, size,hasSparse?markSparseMiss:null))
+ if(hasSparse){
+  Object.defineProperty(field,'missed',{get:()=>missing.size>0})
+  field.restoreDense=()=>terrain(corridor,cancelled,loadTile,smooth,smoothed,z,undefined,undefined,planCoarse)
+  let restored=0,attempts=0
+  field.recoverMisses=async()=>{
+   const patch=attempts++===0
+   const needed=requests.filter(tile=>missing.has(tile.data)&&tile.data.sparse)
+   if(!needed.length||restored+needed.length>24)return false
+   let next=0,failed=false,rowsPlanned=false
+   await Promise.all(Array.from({length:Math.min(8,needed.length)},async()=>{
+    while(!cancelled()&&!failed){
+     const tile=needed[next++]
+     if(!tile)break
+     const previous=tile.data
+     try{
+      const blocks=new Set()
+      if(patch)for(const b of missing.get(previous)){
+       const col=b%8,row=b>>3
+       for(let y=Math.max(0,row-1);y<=Math.min(7,row+1);y++){
+        for(let x=Math.max(0,col-1);x<=Math.min(7,col+1);x++){
+         const adjacent=y*8+x
+         if(!previous.covered.has(adjacent))blocks.add(adjacent)
+        }
+       }
+      }
+      if(blocks.size&&await maskedGPU?.recover?.(previous,blocks)){
+       missing.delete(previous)
+       continue
+      }
+      if(!rowsPlanned){planCoarse?.(z,requests,true);rowsPlanned=true}
+      const dense=await smoothed(z,tile.tx,tile.ty)
+      if(!dense||dense.sparse){failed=true;break}
+      previous.heights=dense.heights
+      previous.grades=dense.grades
+      previous.sparse=false
+      missing.delete(previous)
+      restored++
+     }catch(error){
+      if(error?.name==='AbortError')throw error
+      failed=true
+     }
+    }
+   }))
+   return !failed&&!cancelled()
+  }
+ }
  return field
 }
 
@@ -116,7 +175,7 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
 // without projecting each sample or allocating per pixel. Segments are then
 // sampled along a straight line in Web Mercator, within a metre of the
 // geodesic over a few kilometres.
-function pixelSampler(tiles, size) {
+function pixelSampler(tiles, size, markSparseMiss) {
  const byKey = new Map(), mask = size - 1
  const clampY = y => Math.max(0, Math.min(mask, y))
  const keyOf = (x, y) => (y >> 8) * 65536 + ((x & mask) >> 8)
@@ -162,7 +221,10 @@ function pixelSampler(tiles, size) {
    const c=a+stride
    const height=interpolate(tile.heights,tile.heights,tile.heights,tile.heights,a,a+1,c,c+1,fx,fy, oneMinusX, oneMinusY)
    const grade=interpolate(tile.grades,tile.grades,tile.grades,tile.grades,a,a+1,c,c+1,fx,fy, oneMinusX, oneMinusY)
-   if(!Number.isFinite(height)||!Number.isFinite(grade))return null
+   if(!Number.isFinite(height)||!Number.isFinite(grade)){
+    markSparseMiss?.([tile,a],[tile,a+1],[tile,c],[tile,c+1])
+    return null
+   }
    sample.height=height
    sample.grade=100*grade
    return sample
@@ -198,7 +260,10 @@ function pixelSampler(tiles, size) {
    const oneMinusX = 1 - fx, oneMinusY = 1 - fy
    const height = interpolate(a.heights, b.heights, c.heights, d.heights, ai, bi, ci, di, fx, fy, oneMinusX, oneMinusY)
    const grade = interpolate(a.grades, b.grades, c.grades, d.grades, ai, bi, ci, di, fx, fy, oneMinusX, oneMinusY)
-   if (!Number.isFinite(height) || !Number.isFinite(grade)) return null
+   if (!Number.isFinite(height) || !Number.isFinite(grade)){
+    markSparseMiss?.([a,ai],[b,bi],[c,ci],[d,di])
+    return null
+   }
    sample.height = height
    sample.grade = 100 * grade
    return sample
@@ -233,6 +298,7 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
 
  const latitude = (a[1] + b[1]) / 2 * Math.PI / 180
  const minimumSpacing = Math.max(8, METERS_PER_PIXEL * Math.cos(latitude) / 2 ** MAX_TERRAIN_ZOOM)
+ let maskedFirst=false
  for (let pass = 0; pass < 2; pass++) {
   const finer = makeRefinementCorridor(corridor, path, minimumSpacing)
   if (!finer) break
@@ -243,27 +309,49 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
   const loadFineField = fineFieldLoader?.(pass)
   const prefetchFinal = !pass && loadFineField && prefetch ? () => prefetch(path, MAX_TERRAIN_ZOOM, finer) : null
   const before = performance.now()
-  const finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM,
-   loadFineField, prefetchFinal, fineFieldLoader?.planDenseRows)
+  // A route already at the finest zoom keeps the complete fields that
+  // the next same-zoom pass can share. Only mask across the zoom change.
+  const maskedGPU=pass===0||maskedFirst ? fineFieldLoader?.maskedGPU : null
+  const maskedZoom=pass===0 ? MAX_TERRAIN_ZOOM-1 : MAX_TERRAIN_ZOOM
+  let finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM,
+   loadFineField, prefetchFinal, fineFieldLoader?.planDenseRows, maskedGPU, maskedZoom)
   if (cancelled()) return null
   const loaded = performance.now()
-  const finerPath = await search(finer, finerField)
+  let finerPath = await search(finer, finerField)
+  if(finerField.missed&&!cancelled()){
+   finerField=await finerField.restoreDense()
+   finerPath=await search(finer,finerField)
+  }
   console.log('Router pass time','fine',pass,Math.round(loaded-before),Math.round(performance.now()-loaded))
   if (cancelled()) return null
   if (!finerPath) break
+  if(pass===0)maskedFirst=!!finerField.restoreDense
   corridor = finer
   field = finerField
   path = finerPath
  }
  const before = performance.now()
- const refined = await refineLegInWorker(path, field, corridor, weights, pause, cancelled)
- if (cancelled()) return null
+ async function finish(){
+  const refined=await refineLegInWorker(path,field,corridor,weights,pause,cancelled)
+  if(cancelled())return null
+  return {points:refined,heights:refined.map(point=>{
+   const h=field.sample(point)?.height
+   return Number.isFinite(h)?Math.round(h*10)/10:null
+  })}
+ }
+ let result
+ for(let attempt=0;;attempt++){
+  result=await finish()
+  if(cancelled()||!field.missed)break
+  // Each trial uses a fresh scorer and the unchanged exact search path.
+  // Never publish a trial that accessed terrain outside the current mask.
+  if(attempt<3&&await field.recoverMisses?.())continue
+  field=await field.restoreDense()
+  result=await finish()
+  break
+ }
  console.log('Router pass time','finish',0,Math.round(performance.now()-before),0)
- // Heights along the drawn path, for the elevation profile.
- return {points: refined, heights: refined.map(point => {
-  const height = field.sample(point)?.height
-  return Number.isFinite(height) ? Math.round(height * 10) / 10 : null
- })}
+ return result
 }
 
 // A straight (crow fly) leg: the geodesic, about every 25 m, with heights
@@ -351,11 +439,13 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
     return null
    }
   } : null
- let options = {ctx: terrainCtx, elevation: routingElevation, owner: 'routing',
+ const gpuRecovery=new Map()
+ const partialKeys=new Set()
+ let options = {ctx: terrainCtx, elevation: routingElevation, owner: 'routing', partialKeys,
   computeCPU, warmRaw:routingElevation.warmRaw, ...terrain}
- const smoothed = async (z, x, y) => {
+ const smoothed = async (z, x, y, gpuBlocks) => {
   try {
-   return await smoothedField(z, x, y, options)
+   return await smoothedField(z, x, y, gpuBlocks?{...options,gpuBlocks,gpuRecovery}:options)
   } catch (error) {
    if (!isTerrainUnavailable(error)) throw error
    options = {...options, device: 'cpu', context: 'worker'}
@@ -384,6 +474,15 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
  // can use the same exact row limits as other full-tile loads.
  if (canPoolTerrain && options.context !== 'page') {
   fineFieldLoader.planDenseRows=(z,requests)=>routingElevation.planRows(z,requests,true,true)
+  if(points.length===2&&options.device!=='cpu'){
+   const maskedGPU = (z,x,y,blocks)=>smoothed(z,x,y,blocks)
+   maskedGPU.planRows=(z,requests)=>{
+    gpuRecovery.clear()
+    fineFieldLoader.planDenseRows(z,requests)
+   }
+   maskedGPU.recover=(field,blocks)=>recoverMaskedBlocks(ctx,gpuRecovery.get(field),field,blocks)
+   fineFieldLoader.maskedGPU=maskedGPU
+  }
  }
  const result = await planRoute(points, weights, {
   cancelled: () => ctx.signal.aborted,
