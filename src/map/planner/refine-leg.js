@@ -128,6 +128,7 @@ export function makeSegmentScorer(corridor, field, weights) {
 
 const SAMPLE_BUDGET = 4_000_000
 const RELAX_ITERATIONS = 30
+const DEFER_RELAX_MISSING_TILES = 4
 const STRAIGHT = 0.05 // metres: a point this close to its neighbours' line is dropped
 const SMOOTHING_ALLOWANCE = 0.01 // smoothing may raise the leg's cost by at most 1%
 
@@ -145,9 +146,9 @@ export function refineLeg(path, field, corridor, weights) {
  return refine(path, field, corridor, weights, () => false).next().value
 }
 
-export async function refineLegInWorker(path, field, corridor, weights, pause, cancelled) {
+export async function refineLegInWorker(path, field, corridor, weights, pause, cancelled, deferRelaxation=false) {
  let deadline = performance.now() + 12
- const work = refine(path, field, corridor, weights, () => pause && performance.now() >= deadline)
+ const work = refine(path, field, corridor, weights, () => pause && performance.now() >= deadline, deferRelaxation)
  for (let step = work.next(); ; step = work.next()) {
   if (step.done) return step.value
   await pause()
@@ -156,10 +157,13 @@ export async function refineLegInWorker(path, field, corridor, weights, pause, c
  }
 }
 
-function* refine(path, field, corridor, weights, checkpoint) {
+function* refine(path, field, corridor, weights, checkpoint, deferRelaxation=false) {
  if (path.length <= 2) return path
  const score = makeSegmentScorer(corridor, field, weights)
  const pulled = yield* pullString(path, score, checkpoint)
+ // A trial already missing several tiles cannot provide the final path.
+ // Leave the misses for the caller's existing recovery pass.
+ if(deferRelaxation && field.missedTiles>=DEFER_RELAX_MISSING_TILES)return null
  const smooth = yield* relax(pulled, score, Math.max(2 * field.traceSpacing, Math.min(corridor.spacing ?? 10, 10)), checkpoint)
  // Draw longer geodesic segments faithfully even in curved map projections.
  return smooth.flatMap((point, i) => {

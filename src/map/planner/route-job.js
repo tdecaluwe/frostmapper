@@ -7,7 +7,7 @@ import {elevation} from '../terrain/elevation.js?v=route-compulsory-cut-compact-
 import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=route-scorer-combined-v1'
 import {terrainGrid, MAX_TERRAIN_ZOOM, METERS_PER_PIXEL} from './terrain-grid.js?v=route-compulsory-cut-coarse-page-wave-v1'
 import {isDirect} from './cost.js?v=route-scorer-combined-v1'
-import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-compulsory-cut-gpu-exact-refine-recovery-v1'
+import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-compulsory-cut-gpu-defer-incomplete-relaxation-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
 import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-gpu-dense-prefix-budget-v1'
 import {completeMaskedTerrain, isTerrainUnavailable, recoverMaskedBlocks, smoothedField} from '../terrain/terrain-field.js?v=route-compulsory-cut-smoothed-read-batch-v1'
@@ -123,6 +123,7 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
  if(hasSparse){
   field.sparseShortcut=true
   Object.defineProperty(field,'missed',{get:()=>missing.size>0})
+  Object.defineProperty(field,'missedTiles',{get:()=>missing.size})
   field.restoreDense=()=>terrain(corridor,cancelled,loadTile,smooth,smoothed,z,undefined,undefined,planCoarse)
   let restored=0,attempts=0
   field.recoverMisses=async()=>{
@@ -337,9 +338,9 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
   path = finerPath
  }
  const before = performance.now()
- async function finish(){
-  const refined=await refineLegInWorker(path,field,corridor,weights,pause,cancelled)
-  if(cancelled())return null
+ async function finish(deferRelaxation=false){
+  const refined=await refineLegInWorker(path,field,corridor,weights,pause,cancelled,deferRelaxation)
+  if(cancelled()||!refined)return null
   return {points:refined,heights:refined.map(point=>{
    const h=field.sample(point)?.height
    return Number.isFinite(h)?Math.round(h*10)/10:null
@@ -347,7 +348,9 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
  }
  let result
  for(let attempt=0;;attempt++){
-  result=await finish()
+  // A provisional trial can yield to repair before relaxing its path.
+  // The last trial and any dense fallback always run full refinement.
+  result=await finish(attempt<2)
   if(cancelled()||!field.missed)break
   // Each trial uses a fresh scorer and the unchanged exact search path.
   // Never publish a trial that accessed terrain outside the current mask.
