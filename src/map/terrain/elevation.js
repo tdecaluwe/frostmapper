@@ -70,10 +70,25 @@ function axis(index,f,offset,size){
 }
 /** Heights of elevation tile z/x/y from the decoded source tile `key`
  * (the tile's own source tile or one of its ancestors). */
-export function elevationFromSource({heights,size},key,z,x,y){
+export function elevationFromSource({heights,size,opaqueSource},key,z,x,y){
  const [sz,sx,sy]=key.split('/').map(Number),f=size*2**sz/(ELEVATION_SIZE*2**z)
- const cols=axis(x,f,sx*size,size),rows=axis(y,f,sy*size,size),out=new Float32Array(ELEVATION_SIZE**2)
  const available=Math.floor(heights.length/size)
+ if(size===512&&z>=1&&z<=30&&sz===z-1&&Number.isInteger(x)&&Number.isInteger(y)&&
+    x>=0&&x<2**z&&y>=0&&y<2**z&&(x>>1)===sx&&(y>>1)===sy&&
+    heights instanceof Float32Array&&opaqueSource===true){
+  // An aligned pixel is reproduced exactly when the four Terrarium
+  // corners are present. The old interpolation still reads the next row.
+  const top=(y&1)*ELEVATION_SIZE,left=(x&1)*ELEVATION_SIZE
+  const output=new Float32Array(ELEVATION_SIZE**2)
+  const end=Math.max(top,Math.min(top+ELEVATION_SIZE,available-(available<size?1:0)))
+  for(let row=top;row<end;row++){
+   const start=row*size+left
+   output.set(heights.subarray(start,start+ELEVATION_SIZE),(row-top)*ELEVATION_SIZE)
+  }
+  output.fill(NaN,(end-top)*ELEVATION_SIZE)
+  return output
+ }
+ const cols=axis(x,f,sx*size,size),rows=axis(y,f,sy*size,size),out=new Float32Array(ELEVATION_SIZE**2)
  let j=0
  for(;j<ELEVATION_SIZE&&rows.high[j]<available;j++){
   const top=rows.low[j]*size,bottom=rows.high[j]*size,v=rows.weight[j]

@@ -1,4 +1,4 @@
-import {decodeTerrarium,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
+import {decodeTerrarium,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=route-compulsory-cut-resample-aligned-release-v1'
 
 export const protocol = 3
 

@@ -2,7 +2,7 @@
 // block carries the same halo as a full smoothed tile, including at seams.
 import {smoothingSteps} from '../terrain/smoothing.js?v=route-normal-rolling64default-v1'
 import {groundSpacing, padHeights, SLOPE_HALO} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
-import {decodeTerrarium, elevationFromSource, sourceKeyOf} from '../terrain/elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
+import {decodeTerrarium, elevationFromSource, sourceKeyOf} from '../terrain/elevation.js?v=route-compulsory-cut-resample-aligned-release-v1'
 
 import {ROUTING_BLOCK, STREAM_COARSE, MAX_PREFIX_ROWS, planNativeRows} from './terrain-grid.js?v=route-compulsory-cut-coarse-page-wave-v1'
 
@@ -170,6 +170,10 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   const {pixels, resolved} = await source(requestKey,z,x,y)
   const cached = heights.get(key)
   if(cached)return cached
+  // Decoded Terrarium pixels are finite on the native lattice or NaN.
+  // Check a source once, when a quadrant can first copy aligned rows.
+  if(z>0&&resolved===requestKey&&pixels.size===512&&pixels.opaqueSource===undefined)
+   pixels.opaqueSource=!pixels.heights.includes(NaN)
   const field=remember(heights,key,elevationFromSource(pixels,resolved,z,x,y),64)
   if(pixels.validRows)heightRows.set(key,{key:requestKey,rows:pixels.validRows})
   else heightRows.delete(key)
