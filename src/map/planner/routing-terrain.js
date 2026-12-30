@@ -501,7 +501,8 @@ function windowCover(blocks) {
   if (!n) return totals[id] = 0
   const w = (right - left) * ROUTING_BLOCK + 2 * HALO
   const h = (bottom - top) * ROUTING_BLOCK + 2 * HALO
-  let best = w * h
+  // Weight the interior normal and height-update work more than padding.
+  let best = 2 * (w - 2) * (h - 2) + 28 * (w - 8) * (h - 8) + 20 * (w - 10) * (h - 10)
   for (let x = left + 1; x < right; x++) {
    const split = cost(left, x, top, bottom) + cost(x, right, top, bottom)
    if (split < best) {
