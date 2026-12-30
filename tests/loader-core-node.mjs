@@ -243,3 +243,13 @@ test('racing: a versioned file storage already has is not written again',async()
  network.calls[0].resolve(new Response('http cache'));await settle()
  assert.deepEqual(storage.writes,[])
 })
+
+test('a cancelled request gives back its slot, queued or stalled',async()=>{
+ const network=manualNetwork(),loader=createLoader({stores:{app:answering({})},fetch:network.fetch,network:1})
+ const stalled=new AbortController(),queued=new AbortController()
+ const first=loader.load({key:'a.js?v=1',versioned:true,signal:stalled.signal}),second=loader.load({key:'b.js?v=1',versioned:true,signal:queued.signal}),third=loader.load({key:'c.js?v=1',versioned:true})
+ await settle();queued.abort();stalled.abort()
+ await assert.rejects(first);await assert.rejects(second);await settle()
+ assert.deepEqual(network.calls.map(call=>call.request),['a.js?v=1','c.js?v=1'])
+ network.calls[1].resolve(new Response('c'));assert.equal(await text(await third),'c')
+})

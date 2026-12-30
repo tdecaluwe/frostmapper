@@ -5,10 +5,12 @@
 //
 // - The app's files (code, styles, bundled data, the pinned library modules
 //   and the OpenLayers stylesheet): Cache Storage ('frostmapper-app-v2'),
-//   stored as they come from the network. Of each same-origin file the
-//   newest two versions are kept: a page still running the previous version
-//   (pool jobs are swapped in it, not the page, src/workers/hot-swap.js) can
-//   load its files while the next one is stored.
+//   stored as they come from the network. The index page changes only once
+//   every file of its version is stored (src/offline/release-core.js), so a
+//   start never needs the network for a version stored in part. The files of
+//   the stored version and the one before are kept (a page can still run it:
+//   pool jobs are swapped in it, not the page, src/workers/hot-swap.js), and
+//   of each same-origin file the newest other version.
 // - Map tiles: the offline tiles in IndexedDB ('frostmapper-offline', filled
 //   by explicit downloads from the storage overview, src/offline/tile-store.js),
 //   else the network. Viewing alone does not store tiles.
@@ -20,9 +22,9 @@
 // on a later start. Every other cache is deleted on activation, in the
 // background.
 //
-// The loader is imported with a version tag: change the tag when it changes,
+// Both are imported with a version tag: change the tag when they change,
 // so this file changes too and browsers install the new worker.
-importScripts('./src/offline/loader-core.js?v=loader-v3')
+importScripts('./src/offline/loader-core.js?v=loader-v4','./src/offline/release-core.js?v=release-v1')
 const {createLoader,PRIORITY}=self.FrostLoader
 
 const APP_CACHE='frostmapper-app-v2',TILE_DB='frostmapper-offline'
@@ -71,6 +73,8 @@ const own=url=>url.origin===scope.origin&&url.pathname.startsWith(scope.pathname
 const cacheable=url=>(own(url)&&url.pathname!==new URL('sw.js',scope).pathname)||CDNS.has(url.origin)
 const versioned=url=>CDNS.has(url.origin)||url.searchParams.has('v')
 const tileHost=url=>TILE_HOSTS.has(url.host)||url.host.endsWith('.geo.admin.ch')
+// Code of the app without a tag: it belongs to the stored version, which alone replaces it.
+const code=url=>own(url)&&/\.m?js$/.test(url.pathname)
 // All navigations within the app share one stored index page.
 const keyOf=url=>url.pathname===scope.pathname?scope.href:url.href
 
@@ -87,12 +91,19 @@ const appStore={
   const cache=await openApp(),request=new Request(key),url=new URL(key)
   if(own(url)){
    // Other versions of the file, oldest first (keys are in storage order): all but the newest go.
-   const others=(await cache.keys(request,{ignoreSearch:true})).filter(old=>old.url!==request.url&&new URL(old.url).pathname===url.pathname)
+   // The stored version's own files stay, and those of the one before.
+   const record=await readRecord(),kept=new Set([...record?.files??[],...record?.previous??[]])
+   const others=(await cache.keys(request,{ignoreSearch:true})).filter(old=>old.url!==request.url&&!kept.has(old.url)&&new URL(old.url).pathname===url.pathname)
    for(const old of others.slice(0,-1))await cache.delete(old)
   }
   await cache.put(request,response)
  }
 }
+// The stored version: {index, files, previous} (release-core.js).
+const RECORD=new URL('.stored-version.json',scope).href
+let record
+async function readRecord(){return record??=await (await (await openApp()).match(RECORD))?.json()??null}
+async function writeRecord(next){await (await openApp()).put(RECORD,new Response(JSON.stringify(next),{headers:{'Content-Type':'application/json'}}));record=next}
 let tileDatabase=null
 function openTiles(){
  tileDatabase??=new Promise((resolve,reject)=>{
@@ -111,15 +122,40 @@ const tileStore={
   return stored?.body?new Response(stored.body,{headers:{'Content-Type':stored.type||'application/octet-stream'}}):null
  }
 }
-// A navigation request cannot be fetched again with options: its URL is.
-// `cache` is the loader's cache mode ('force-cache': the HTTP cache answers if it can).
+// `cache` is the loader's cache mode ('force-cache': the HTTP cache answers if
+// it can). Offline nothing may reach the network, also not a request queued
+// before: iOS answers one with its "turn off airplane mode" dialog. That
+// includes a 'force-cache' request for a file the HTTP cache has evicted, so
+// only 'only-if-cached' is left, which exists for the app's own origin.
 const fetchSource=(request,{signal,cache})=>{
+ if(!online()){
+  const url=new URL(typeof request==='string'?request:request.url)
+  if(!cache||url.origin!==scope.origin)return Promise.reject(new TypeError('Offline'))
+  return fetch(url.href,{signal,cache:'only-if-cached',mode:'same-origin'})
+ }
  const options=cache?{signal,cache}:{signal}
- return typeof request==='string'||request.mode==='navigate'?fetch(typeof request==='string'?request:request.url,{credentials:'same-origin',...options}):fetch(request,options)
+ return typeof request==='string'?fetch(request,{credentials:'same-origin',...options}):fetch(request,options)
 }
 // False only when the device is certainly offline.
 const online=()=>self.navigator.onLine!==false
 const loader=createLoader({stores:{app:appStore,tiles:tileStore},fetch:fetchSource,online,log:(...args)=>console.warn(...args)})
+
+const releases=self.FrostRelease.createReleases({
+ entry:scope.href,accepts:href=>cacheable(new URL(href)),versioned:href=>versioned(new URL(href)),
+ load:(href,signal)=>loader.load({key:href,signal,versioned:true,priority:PRIORITY.BACKGROUND,race:true,networkCache:'force-cache'}),
+ // 'no-cache': asks the server, so the HTTP cache's older copy does not pass for the deployed one.
+ fetch:(href,signal)=>online()?fetch(href,{credentials:'same-origin',cache:'no-cache',signal}):Promise.reject(new TypeError('Offline')),
+ read:async href=>await (await (await openApp()).match(href))?.text()??null,
+ write:async(href,response)=>(await openApp()).put(href,response),readRecord,writeRecord
+})
+// The index page: the stored one. Without one, the network's; and while
+// storage has not answered, the network's too once all of its files arrived.
+function loadIndex(options){
+ const run=releases.update(options),fresh=()=>run.index.then(response=>response.clone())
+ run.stored.then(changed=>{if(changed)step('new version stored')},()=>{})
+ const stored=openApp().then(cache=>cache.match(scope.href)).catch(()=>null)
+ return Promise.any([stored.then(response=>response??fresh()),run.complete.then(fresh)]).catch(()=>{throw new TypeError('No source answered for the index')})
+}
 
 // Priorities: what the next frame needs first, then tiles, then the rest.
 const BLOCKING=new Set(['document','script','style','worker','sharedworker','font','manifest'])
@@ -135,22 +171,23 @@ self.addEventListener('fetch',event=>{
  if(request.destination==='image'&&url.searchParams.get('frostmapper-preview')==='1')return direct()
  if(url.hostname==='tiles.mapterhorn.com'&&url.searchParams.get('frostmapper-route-stream')==='1')return direct()
  if(tileHost(url)){
-  event.respondWith(loader.load({key:request.url,request,backend:'tiles',versioned:true,priority:PRIORITY.FRAME_VISUAL,store:false}))
+  event.respondWith(loader.load({key:request.url,request,backend:'tiles',versioned:true,priority:PRIORITY.FRAME_VISUAL,store:false,signal:request.signal}))
   return
  }
  if(!cacheable(url))return direct()
  if(request.mode==='navigate'){
   const navigation={fetch:Date.now()};timings.navigations=[navigation,...timings.navigations].slice(0,5);step('navigation')
-  const answer=loader.load({key:scope.href,request,priority:PRIORITY.FRAME,race:true})
+  const answer=loadIndex({restart:true})
   answer.then(()=>{navigation.cached=Date.now();step('answered')},()=>step('failed'))
   event.respondWith(answer)
   return
  }
+ if(keyOf(url)===scope.href){event.respondWith(loadIndex());return}
  // App files: Cache Storage races the network from the start. A versioned file
  // races the HTTP cache instead ('force-cache'): two local copies, and the
  // network behind the second only when the browser has evicted it.
  const fixed=versioned(url)
- event.respondWith(loader.load({key:keyOf(url),request,versioned:fixed,priority:priorityOf(request),race:true,networkCache:fixed?'force-cache':null}))
+ event.respondWith(loader.load({key:url.href,request,versioned:fixed||code(url),priority:priorityOf(request),race:true,networkCache:fixed?'force-cache':null}))
 })
 
 // The page reports the files it loaded before this worker controlled it:
@@ -161,6 +198,8 @@ self.addEventListener('message',event=>{
  for(const href of event.data.urls){
   let url;try{url=new URL(href)}catch{continue}
   if(!cacheable(url))continue
-  loader.load({key:keyOf(url),request:url.href,versioned:true,priority:PRIORITY.BACKGROUND,awaited:false}).catch(()=>{})
+  // The index is stored with its files.
+  if(keyOf(url)===scope.href){releases.update();continue}
+  loader.load({key:url.href,request:url.href,versioned:true,priority:PRIORITY.BACKGROUND,awaited:false}).catch(()=>{})
  }
 })

@@ -6,6 +6,7 @@ import {getUid} from 'ol/util.js'
 import {getKeyZXY} from 'ol/tilecoord.js'
 import {buffer,getWidth,intersects} from 'ol/extent.js'
 import {equivalent,transformExtent} from 'ol/proj.js'
+import {hasStoredTile} from '../../offline/stored-tile.js?v=stored-tile-v1'
 
 // Tiles hidden under opaque layers are neither requested, decoded nor drawn.
 // This is a rendering concern only: offline downloads store every tile of
@@ -59,8 +60,25 @@ export class OccludableTileLayerRenderer extends CanvasTileLayerRenderer{
   // PENDING: keep a tile that is loaded or on its way; hold back a new one.
   const tileState=cachedTile(this,z,x,y)?.getState()
   if(tileState===TileState.LOADED||tileState===TileState.LOADING)return super.getTile(z,x,y,frameState)
+  // One stored offline costs no request: it shows until the layer above does.
+  if(this.isStored(z,x,y,frameState))return super.getTile(z,x,y,frameState)
   this.deferredTiles=(this.deferredTiles??0)+1
   return null
+ }
+ /** Whether the tile's file is stored offline. Looked up once, with a render
+  * when it is; false until then, and in reprojected views (several files). */
+ isStored(z,x,y,{pixelRatio,viewState:{projection}}){
+  const layer=this.getLayer(),source=layer.getSource()
+  if(!source.getTileUrlFunction||!equivalent(source.getProjection(),projection))return false
+  const coord=source.getTileCoordForTileUrlFunction([z,x,y],projection),url=coord&&source.getTileUrlFunction()(coord,pixelRatio,projection)
+  if(!url)return false
+  const known=this.storedTiles??=new Map()
+  if(!known.has(url)){
+   if(known.size>=5000)known.clear()
+   known.set(url,false)
+   hasStoredTile(url).then(stored=>{if(stored){known.set(url,true);layer.changed()}})
+  }
+  return known.get(url)
  }
  /** How the layers above cover tile [z,x,y] of this layer's view grid in
   * this frame: OPEN, PENDING or COVERED. */
@@ -90,7 +108,12 @@ export function Occludable(Base){
    * `extent` (view projection): OPEN, PENDING or COVERED. */
   occlusionOf(extent,frameState,layerState){
    // About to be shown, its border still loading: it may cover anything.
-   if(this.get('coverageLoading'))return PENDING
+   // Its extent is known as soon as the border is, before its source (a
+   // capabilities request, which may stall) is ready.
+   if(this.get('coverageLoading')){
+    if(layerState.extent&&!intersects(layerState.extent,extent))return OPEN
+    return held(this,this)?PENDING:OPEN
+   }
    const coverage=this.get('tileCoverage'),source=this.getSource(),viewState=frameState.viewState
    if(!coverage||!layerState.visible||layerState.opacity<1||!inView(layerState,viewState)||source?.getState()!=='ready')return OPEN
    if(layerState.extent&&!intersects(layerState.extent,extent))return OPEN
@@ -104,7 +127,7 @@ export function Occludable(Base){
    let pending=false
    for(let x=range.minX;x<=range.maxX;x++)for(let y=range.minY;y<=range.maxY;y++){
     const tile=cachedTile(renderer,z,x,y),state=tile?.getState()
-    if(!tile||state===TileState.IDLE||state===TileState.LOADING){pending=true;continue}
+    if(!tile||state===TileState.IDLE||state===TileState.LOADING){if(tile&&state===TileState.LOADING&&!held(this,tile))return OPEN;pending=true;continue}
     if(state!==TileState.LOADED||!isOpaqueImage(renderer.getTileImage(tile)))return OPEN
     if(tile.inTransition(uid))pending=true
    }
@@ -113,6 +136,21 @@ export function Occludable(Base){
  }
 }
 export const OccludableTileLayer=Occludable(TileLayer)
+
+// Whether tiles below still wait for `item` (a layer about to be shown, or a
+// tile of it). On a bad connection its request may never be answered, while
+// the tiles below may arrive: they wait HOLD_MS at most (stored ones not at
+// all, isStored).
+const HOLD_MS=10000,heldSince=new WeakMap()
+function held(layer,item){
+ const now=performance.now()
+ let since=heldSince.get(item)
+ if(since===undefined)heldSince.set(item,since=now)
+ if(now-since>=HOLD_MS)return false
+ // A render when the wait is over: nothing else may cause one.
+ layer.holdTimer||=setTimeout(()=>{layer.holdTimer=0;layer.changed()},HOLD_MS+50-(now-since))
+ return true
+}
 
 const opacity=new WeakMap()
 let scratch=null

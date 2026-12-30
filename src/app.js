@@ -25,10 +25,10 @@ import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=footprint-v1
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=aerial-overzoom-v1'
 import {createOpenTopoMap,createZoomTiles,setDebugTiles} from './map/layers/topographic-base.js?v=debug-menu-v8'
 import {BandReprojection} from './map/reprojection/band-reprojection.js?v=offline-check-v1'
-import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
+import {enableTileLoadingWhileInteracting,keepTileSlotsFree} from './map/interactive-tile-loading.js?v=offline-first-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=warp-queue-v4'
-import {OccludableTileLayer,tileOcclusion} from './map/layers/occlusion.js?v=occlusion-v3'
+import {OccludableTileLayer,tileOcclusion} from './map/layers/occlusion.js?v=offline-first-v1'
 // Tiles hidden under opaque national layers are skipped; ?occlusion=0 draws everything.
 tileOcclusion.enabled=new URL(location.href).searchParams.get('occlusion')!=='0'
 const baseSource=createOpenTopoMap()
@@ -39,6 +39,7 @@ const map = new Map({target:'map',interactions:defaultInteractions({onFocusOnly:
 handleCancelledTouches(map)
 const navigation = attachNavigation(map)
 enableTileLoadingWhileInteracting(map)
+keepTileSlotsFree(map)
 trackReprojectedTiles(map)
 const contourReprojection=new BandReprojection(map,{steps:4})
 baseSource.configureZoomBands(contourReprojection)
@@ -102,7 +103,7 @@ const cards=attachMapLayerCards({
  aerialPreview:`${WORLD_IMAGERY}/tile/12/1456/2136`,
  onModeChange(mode){topo.setVisible(mode==='topo');aerial.setVisible(mode==='aerial')}
 })
-import {nationalLayer,swiss,france,norway,belgium,SWISS_CAPABILITIES} from './map/layers/national.js?v=warp-queue-v4'
+import {nationalLayer,swiss,france,norway,belgium,SWISS_CAPABILITIES} from './map/layers/national.js?v=offline-first-v1'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,cards,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES],
  preview:'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/12/2136/1456.jpeg'})
 nationalLayer(map,{name:'France',border:'fr',source:france,cards,contourReprojection,
@@ -130,12 +131,12 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=route-compulsory-cut-gpu-same-zoom-centre-policy-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=offline-first-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=route-compulsory-cut-gpu-predication-helper-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=offline-first-v1'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=route-compulsory-cut-coarse-page-wave-v1'
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=offline-first-v1'
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 

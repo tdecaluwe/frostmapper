@@ -1,5 +1,5 @@
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
-import {OccludableTileLayer} from './occlusion.js?v=occlusion-v3'
+import {OccludableTileLayer} from './occlusion.js?v=offline-first-v1'
 import XYZ from 'ol/source/XYZ.js'
 import WMTS,{optionsFromCapabilities} from 'ol/source/WMTS.js'
 import WMTSCapabilities from 'ol/format/WMTSCapabilities.js'

@@ -1,7 +1,7 @@
 // The loader of the service worker (sw.js): answers each request from local
 // storage or the network, whichever answers first, with no timers.
 //
-// - Unversioned files (the index page, data): storage and network at once; the
+// - Unversioned files (data): storage and network at once; the
 //   first good answer is used, and the network's is stored even when it comes
 //   later (the next start has it).
 // - Versioned files (a ?v= tag, pinned CDN URLs) never change: storage first,
@@ -67,16 +67,25 @@
    * `race`: the network starts at once, whatever storage does. `networkCache`:
    * the fetch's cache mode; with 'force-cache' the browser's HTTP cache answers
    * without a connection, so that request may be made offline (see above).
+   * `signal`: nobody wants it any more; a stalled request gives back its slot.
    */
-  function load({key,request=key,backend='app',versioned=false,priority=PRIORITY.RESPONSIVE,awaited=true,store=true,race=false,networkCache=null}){
+  function load({key,request=key,backend='app',versioned=false,priority=PRIORITY.RESPONSIVE,awaited=true,store=true,race=false,networkCache=null,signal=null}){
    stats.requests++
    const storage=backends.get(backend)
    const entry={id:++sequence,key,request,storage,versioned,priority,awaited,store,race,networkCache,settled:false,hit:false,
-    read:'queued',readStart:0,missed:false,net:'none',controller:null,networkFailed:null,networkAnswer:null,fallback:false}
+    read:'queued',readStart:0,missed:false,net:'none',controller:null,networkFailed:null,networkAnswer:null,fallback:false,late:null}
    const answer=new Promise((resolve,reject)=>{entry.resolve=resolve;entry.reject=reject})
+   signal?.addEventListener('abort',()=>abandon(entry),{once:true})
    queueRead(entry)
    if(race?online()||(networkCache==='force-cache'&&!storage.proven):(!versioned||!storage.proven)&&online())startNetwork(entry)
    return answer
+  }
+
+  function abandon(entry){
+   if(entry.net==='queued'&&net.queue.remove(entry))entry.net='done'
+   else if(entry.net==='fetching'){entry.controller.abort();stats.aborted++}
+   if(!entry.settled){entry.settled=true;entry.reject(new TypeError(`Cancelled: ${entry.key}`))}
+   if(entry.read==='queued'&&entry.storage.queue.remove(entry))entry.read='done'
   }
 
   const reachable=entry=>online()||entry.networkCache==='force-cache'
@@ -105,10 +114,13 @@
    if(hit){
     entry.hit=true
     if(!entry.settled){stats.fromStorage++;settle(entry,hit)}
-    // The network only refreshes now.
-    entry.awaited=false
+    // The network only refreshes now, and a versioned file needs no refresh:
+    // its request would only take bandwidth from the others.
+    entry.awaited=false;entry.late=null
+    if(entry.versioned&&entry.net==='fetching'){entry.controller.abort();stats.aborted++}
    }else{
     entry.missed=true
+    if(entry.late){queueWrite(storage,entry.key,entry.late);entry.late=null}
     if(entry.fallback)finish(entry)
     else if(entry.net==='none'&&reachable(entry))startNetwork(entry)
     else finish(entry)
@@ -160,8 +172,12 @@
    // A cross-origin answer without CORS (a stylesheet link) is opaque: not
    // `ok` to look at, but a real answer.
    if(response?.ok||response?.type==='opaque'){
-    // A versioned file storage already has needs no new copy.
-    if(entry.store&&entry.storage.store.write&&!(entry.versioned&&entry.hit))queueWrite(entry.storage,entry.key,response.clone())
+    // A versioned file storage already has needs no new copy: while storage
+    // is still reading, the copy waits for what it says.
+    if(entry.store&&entry.storage.store.write&&!(entry.versioned&&entry.hit)){
+     if(entry.versioned&&entry.read==='reading')entry.late=response.clone()
+     else queueWrite(entry.storage,entry.key,response.clone())
+    }
     if(!entry.settled){stats.fromNetwork++;settle(entry,response)}
    }else{
     entry.networkFailed=error??response

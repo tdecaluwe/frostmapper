@@ -8,7 +8,8 @@
 // request (elevation.js), and decode and cache heights on their worker.
 import {TileGraph} from '../../tiles/graph.js?v=responsive-v7'
 import {IndexedDBStore} from '../../tiles/stores.js?v=terrain-cache-reads-v1'
-import {elevationTilesOf,fetchSourceTile,sourceKeyOf,sourceParent} from './elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
+import {readStoredTile} from '../../offline/stored-tile.js?v=stored-tile-v1'
+import {elevationTilesOf,fetchSourceTile,sourceKeyOf,sourceParent,sourceUrl} from './elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
 
 const MAX_DOWNLOADS=16
 const MAX_ROUTE_WARM_DOWNLOADS=8
@@ -24,8 +25,8 @@ const TERMINAL_NETWORK_MAX_AGE_MS=8000
 const DATABASE='frostmapper-terrain'
 
 export class ElevationTiles extends TileGraph(){
- constructor({store=null,fetchImpl=(...args)=>fetch(...args),maxDownloads=MAX_DOWNLOADS}={}){
-  super();Object.assign(this,{fetchImpl,maxDownloads});this.active=0;this.waiting=[];this.order=0;this.warming=new Set()
+ constructor({store=null,fetchImpl=(...args)=>fetch(...args),maxDownloads=MAX_DOWNLOADS,readStored=readStoredTile}={}){
+  super();Object.assign(this,{fetchImpl,maxDownloads,readStored});this.active=0;this.waiting=[];this.order=0;this.warming=new Set()
   this.terminalQueued=new Map()
   this.terminalActive=new Set()
   this.terminalWake=null
@@ -43,6 +44,11 @@ export class ElevationTiles extends TileGraph(){
  // (rank: from the jobs asking, reprojection/tile-demand.js), then oldest.
  async computeTile(key,values,{signal,rank=()=>0}={}){
   this.exactWarmReserved.delete(key)
+  // Every slot is taken, on a bad connection for many seconds: a tile downloaded for offline use needs none.
+  if(this.active>=this.maxDownloads){
+   const png=await this.readStored(sourceUrl(key));signal?.throwIfAborted()
+   if(png?.byteLength)return {png}
+  }
   return this.downloadInSlot(rank,async()=>{
    signal?.throwIfAborted()
    const start=performance.now()

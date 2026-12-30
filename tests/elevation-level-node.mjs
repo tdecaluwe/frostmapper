@@ -51,6 +51,12 @@ await test('stored tiles are reused by a new session; failures are not stored',a
  assert.deepEqual(s.requests,['4/1/2','4/0/0'])
  const usage=await store(factory).usage();assert.deepEqual([usage.bytes,usage.entries],[1024,1])
 })
+await test('a tile stored offline needs no download slot when all of them are stalled',async()=>{
+ const stalled=[],level=new ElevationTiles({maxDownloads:2,fetchImpl:url=>{stalled.push(url);return new Promise(()=>{})},readStored:async url=>url.endsWith('/4/7/7.webp')?new Uint8Array(8).buffer:null})
+ for(const x of [0,4])level.source(5,x,0).catch(()=>{})
+ await sleep(5);assert.equal(stalled.length,2)
+ assert.equal((await level.source(5,14,14)).png.byteLength,8);assert.equal(stalled.length,2)
+})
 await test('early raw requests are capped and shared with demanding route jobs',async()=>{
  const s=server({delay:25}),level=new ElevationTiles({fetchImpl:s.fetch,maxDownloads:16})
  const points=Array.from({length:12},(_,i)=>[i*2,0])
