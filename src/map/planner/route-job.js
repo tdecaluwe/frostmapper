@@ -10,7 +10,7 @@ import {isDirect} from './cost.js?v=route-scorer-combined-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-compulsory-cut-gpu-exact-refine-recovery-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
 import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-gpu-dense-prefix-budget-v1'
-import {completeMaskedTerrain, isTerrainUnavailable, recoverMaskedBlocks, smoothedField} from '../terrain/terrain-field.js?v=route-compulsory-cut-gpu-exact-refine-recovery-v1'
+import {completeMaskedTerrain, isTerrainUnavailable, recoverMaskedBlocks, smoothedField} from '../terrain/terrain-field.js?v=route-compulsory-cut-smoothed-read-batch-v1'
 
 const legs = new Map()
 const MAX_COARSE_PASSES = 4

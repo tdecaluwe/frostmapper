@@ -288,7 +288,7 @@ export function terrainDevice(kind='auto',{allowSoftware=false}={}){
 // ── Store and memory (per context).
 let sharedStore=null
 export function terrainStore(){
- sharedStore??=globalThis.indexedDB?new IndexedDBStore({database:TERRAIN_DATABASE,prefix:'smoothed',maximum:STORED_TILES}):new MemoryStore({maximum:STORED_TILES})
+ sharedStore??=globalThis.indexedDB?new IndexedDBStore({database:TERRAIN_DATABASE,prefix:'smoothed',maximum:STORED_TILES,batchReads:true}):new MemoryStore({maximum:STORED_TILES})
  return sharedStore
 }
 const memory=new Map()
@@ -313,26 +313,32 @@ export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='work
  if(context==='page'&&ctx?.request)return ctx.request('terrain-field',{z,x,y,owner,device,allowSoftware})
  const key=`${z}/${x}/${y}`,wait=ctx?.wait??(promise=>promise)
  if(memory.has(key)){store.touch?.(key,owner);return remember(key,memory.get(key))}
- const fromStore=async()=>{
-  const record=await wait(store.get(key))
+ const decodeStored=record=>{
   if(record?.version!==TERRAIN_VERSION)return null
   store.touch?.(key,owner)
   return remember(key,decodeField(record.value))
  }
+ const fromStore=async()=>decodeStored(await wait(store.get(key)))
  const stored=await fromStore()
  if(stored)return stored
  const lock=acquire(`frostmapper-terrain/${key}`)
  let release
  try{release=await wait(lock)}catch(error){lock.then(release=>release(),()=>{});throw error}
  try{
-  // Another worker may have stored it while this one waited.
-  const done=await fromStore()
-  if(done)return done
   const partialKey='route-partial/'+key
   const partialAllowed=partialKeys&&device!=='cpu'&&gpuBlocks?.size&&gpuBlocks.size<48
+  // Recheck the canonical record under its lock. The optional partial
+  // record can share the same read transaction and snapshot.
+  let records
+  if(partialAllowed&&store.readRecords){
+   try{records=await wait(store.readRecords([key,partialKey]))}
+   catch(error){ctx?.signal?.throwIfAborted()}
+  }
+  const done=records?decodeStored(records[0]):await fromStore()
+  if(done)return done
   if(partialAllowed){
    try{
-    const previous=await wait(store.get(partialKey))
+    const previous=records?records[1]:await wait(store.get(partialKey))
     if(previous)partialKeys.add(key)
     const reused=decodePartialTerrain(previous,gpuBlocks)
     if(reused){
