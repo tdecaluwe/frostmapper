@@ -234,7 +234,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   coveredWarmSources.clear()
   prefixWarm.clear()
  }
- load.planRows=(z,requests,coarse=false)=>{
+ load.planRows=(z,requests,coarse=false,denseFine=false)=>{
   clearDecodeWarm()
   const plan=pooled&&(coarse ? STREAM_COARSE&&z>=3 : z>=14) ? planNativeRows(z,requests,coarse) : new Map()
   const next=new Map([...plan].filter(([,rows])=>rows<=MAX_PREFIX_ROWS))
@@ -253,7 +253,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
    if(!next.has(key)||old.rows<next.get(key))prefixWarm.delete(key)
   }
   const sameFineZoom=!coarse&&priorFineZoom===z
-  setSourceBudget(!coarse&&z===15&&(priorFineZoom===null||sameFineZoom))
+  setSourceBudget(denseFine ? z>=14 : !coarse&&z===15&&(priorFineZoom===null||sameFineZoom))
   plannedRows=next
   coveredWarmSources=new Set()
   if(!coarse&&priorFineZoom===z){

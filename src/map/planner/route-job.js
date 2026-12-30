@@ -9,7 +9,7 @@ import {terrainGrid, MAX_TERRAIN_ZOOM, METERS_PER_PIXEL} from './terrain-grid.js
 import {isDirect} from './cost.js?v=route-scorer-combined-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scorer-combined-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
-import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-decoded-prefix-release-v1'
+import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-gpu-dense-prefix-budget-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-compulsory-cut-compact-prefix-main-v1'
 
 const legs = new Map()
@@ -243,7 +243,8 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
   const loadFineField = fineFieldLoader?.(pass)
   const prefetchFinal = !pass && loadFineField && prefetch ? () => prefetch(path, MAX_TERRAIN_ZOOM, finer) : null
   const before = performance.now()
-  const finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM, loadFineField, prefetchFinal)
+  const finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM,
+   loadFineField, prefetchFinal, fineFieldLoader?.planDenseRows)
   if (cancelled()) return null
   const loaded = performance.now()
   const finerPath = await search(finer, finerField)
@@ -379,6 +380,11 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
  }
  fineFieldLoader.clearRows=routingElevation.clearRows
  fineFieldLoader.planRows=routingElevation.planRows
+ // Dense worker terrain still uses the whole tile and halo. Its pass
+ // can use the same exact row limits as other full-tile loads.
+ if (canPoolTerrain && options.context !== 'page') {
+  fineFieldLoader.planDenseRows=(z,requests)=>routingElevation.planRows(z,requests,true,true)
+ }
  const result = await planRoute(points, weights, {
   cancelled: () => ctx.signal.aborted,
   pause: ctx.yield,
