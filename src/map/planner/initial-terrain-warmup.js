@@ -1,6 +1,6 @@
 import {directLeg, makeCorridor} from './routing.js?v=route-scorer-combined-v1'
 import {terrainGrid, planNativeRows, MAX_PREFIX_ROWS, STREAM_COARSE} from './terrain-grid.js?v=route-compulsory-cut-coarse-page-wave-v1'
-import {TERRAIN_VERSION} from '../terrain/terrain-field.js?v=route-compulsory-cut-smoothed-read-batch-v1'
+import {TERRAIN_VERSION} from '../terrain/terrain-field.js?v=route-compulsory-cut-gpu-predication-helper-v1'
 
 // The solver loads its first eight coarse fields together.
 const COARSE_WAVE = 8

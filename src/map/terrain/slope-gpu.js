@@ -88,26 +88,38 @@ fn inside(id:vec3u,margin:u32)->bool{return id.x>=margin&&id.y>=margin&&id.x<P.n
  for(var j=-P.radius;j<=P.radius;j++){
   for(var i=-P.radius;i<=P.radius;i++){
    let b=normals[c+j*n+i].xyz;let similarity=dot(a,b);
-   if(similarity>P.cosThreshold){let w=(similarity-P.cosThreshold)*(similarity-P.cosThreshold);sum+=w*b;}
+   let weight=(similarity-P.cosThreshold)*(similarity-P.cosThreshold);
+   sum=select(sum,sum+weight*b,similarity>P.cosThreshold);
   }
  }
  smoothed[c]=vec4f(normalize(sum),1.0);
 }
+// Visit planes in stencil order. A rejected plane leaves the current
+// Float32 sum untouched, even when adding zero would change its sign.
+fn addPlane(total:vec2f,centre:vec3f,index:i32,dx:i32,dy:i32,row:i32)->vec2f{
+ let normal=smoothed[index].xyz;
+ let accepted=!(dot(centre,normal)<=P.cosThreshold);
+ let rise=-normal.xy/normal.z*spacing[row];
+ let prediction=current[index]-rise.x*f32(dx)-rise.y*f32(dy);
+ return select(total,total+vec2f(prediction,1.0),accepted);
+}
+
 // 3. One height update: the mean of the neighbours' planes (current → updated).
 @compute @workgroup_size(${GROUP},${GROUP}) fn updateHeights(@builtin(global_invocation_id) originalId:vec3u,@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_id) local:vec3u){
  let id=dispatchPosition(originalId,group,local,false);
  if(!inside(id,u32(P.radius)+2u)){return;}
  let n=i32(P.n);let c=i32(id.y)*n+i32(id.x);let s=smoothed[c].xyz;
- var sum=0.0;var count=0.0;
- for(var j=-1;j<=1;j++){
-  for(var i=-1;i<=1;i++){
-   if(i==0&&j==0){continue;}
-   let d=c+j*n+i;let t=smoothed[d].xyz;
-   if(dot(s,t)<=P.cosThreshold){continue;}
-   let rise=-t.xy/t.z*spacing[i32(id.y)+j];
-   sum+=current[d]-rise.x*f32(i)-rise.y*f32(j);count+=1.0;
-  }
- }
+ let row=i32(id.y);
+ var total=vec2f(0.0);
+ total=addPlane(total,s,c-n-1,-1,-1,row-1);
+ total=addPlane(total,s,c-n,0,-1,row-1);
+ total=addPlane(total,s,c-n+1,1,-1,row-1);
+ total=addPlane(total,s,c-1,-1,0,row);
+ total=addPlane(total,s,c+1,1,0,row);
+ total=addPlane(total,s,c+n-1,-1,1,row+1);
+ total=addPlane(total,s,c+n,0,1,row+1);
+ total=addPlane(total,s,c+n+1,1,1,row+1);
+ let sum=total.x;let count=total.y;
  let h=heights[c];
  updated[c]=select(current[c],clamp(sum/max(count,1.0),h-P.maxChange,h+P.maxChange),count>0.0);
 }

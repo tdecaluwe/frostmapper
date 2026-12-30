@@ -22,7 +22,7 @@
 // obtained. A neighbour tile that cannot be loaded repeats the tile's edge.
 import {FEATURE_SMOOTHING} from './smoothing.js?v=route-normal-rolling64default-v1'
 import {SLOPE_HALO,padHeights,slopeFieldSteps} from './slope.js?v=route-normal-rolling64default-v1'
-import {createSlopeGpu,slopeMask} from './slope-gpu.js?v=route-compulsory-cut-gpu-exact-cached-masks-v1'
+import {createSlopeGpu,slopeMask} from './slope-gpu.js?v=route-compulsory-cut-gpu-predication-helper-v1'
 import {elevation as workerElevation} from './elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
 import {IndexedDBStore,MemoryStore} from '../../tiles/stores.js?v=terrain-cache-reads-v1'
 
