@@ -529,31 +529,44 @@ export function finestPathTiles(path){
 async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause, fineFieldLoader, showDraft, prefetch) {
  fineFieldLoader?.clearRows?.()
  let next = makeCorridor(a, b)
- let corridor, field, path
+ let corridor, field, path, previousForecast
+ let coarseActive=true
+ const latitude = (a[1] + b[1]) / 2 * Math.PI / 180
+ const minimumSpacing = Math.max(8, METERS_PER_PIXEL * Math.cos(latitude) / 2 ** MAX_TERRAIN_ZOOM)
  const search = (grid, sampled, frontier) =>
   findLegInWorker(grid, sampled, weights, makeEdgeScorer(grid, sampled, weights), frontier, pause, cancelled)
- for (let pass = 0; next && pass < MAX_COARSE_PASSES; pass++) {
-  const before = performance.now()
-  const sampled = await terrain(next, cancelled, loadTile, true, smoothed, undefined, undefined, undefined, fineFieldLoader?.planRows)
-  const loaded = performance.now()
-  if (cancelled()) return null
-  const frontier = new Set()
-  const candidate = await search(next, sampled, frontier)
-  console.log('Router pass time','coarse',pass,Math.round(loaded-before),Math.round(performance.now()-loaded))
-  if (cancelled()) return null
-  if (candidate) {
-   corridor = next
-   field = sampled
-   path = candidate
+ try{
+  for (let pass = 0; next && pass < MAX_COARSE_PASSES; pass++) {
+   const before = performance.now()
+   const sampled = await terrain(next, cancelled, loadTile, true, smoothed, undefined, undefined, undefined, fineFieldLoader?.planRows)
+   const loaded = performance.now()
+   if (cancelled()) return null
+   const frontier = new Set()
+   const candidate = await search(next, sampled, frontier)
+   console.log('Router pass time','coarse',pass,Math.round(loaded-before),Math.round(performance.now()-loaded))
+   if (cancelled()) return null
+   if (candidate) {
+    corridor = next
+    field = sampled
+    path = candidate
+   }
+   const expanded=pass+1<MAX_COARSE_PASSES?expandCorridor(next,frontier):null
+   if(pass<=1&&candidate&&expanded&&fineFieldLoader?.forecastFirst){
+    const wanted=new Set(candidate),positions=new Map()
+    for(let i=0;i<next.nodes.length;i++)if(wanted.has(next.nodes[i]))positions.set(next.nodes[i],i)
+    const current={margins:next.margins,cells:candidate.map(point=>positions.get(point))}
+    if(pass===1&&previousForecast&&current.cells.every(Number.isInteger)){
+     fineFieldLoader.forecastFirst({a,b,plans:[previousForecast,current],minimumSpacing},()=>coarseActive)
+    }
+    if(pass===0&&current.cells.every(Number.isInteger))previousForecast=current
+   }
+   next=expanded
   }
-  next = pass + 1 < MAX_COARSE_PASSES ? expandCorridor(next, frontier) : null
- }
+ }finally{coarseActive=false}
  if (!path) return null
  showDraft?.(path)
  fineFieldLoader?.maskedGPU?.notePath?.(path)
 
- const latitude = (a[1] + b[1]) / 2 * Math.PI / 180
- const minimumSpacing = Math.max(8, METERS_PER_PIXEL * Math.cos(latitude) / 2 ** MAX_TERRAIN_ZOOM)
  let maskedFirst=false
  for (let pass = 0; pass < 2; pass++) {
   const finer = makeRefinementCorridor(corridor, path, minimumSpacing)
@@ -740,6 +753,18 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
   loadField.planRows=routingElevation.planRows
   if (canPoolTerrain) loadField.admit = (z, requests) => fineFieldAdmission(z, requests, routingElevation.needsSource)
   return loadField
+ }
+ if(canPoolTerrain&&options.device==='cpu'&&points.length===2&&ctx.send){
+  fineFieldLoader.forecastFirst=(preview,active)=>{
+   void ctx.send('route-first-fine-preview',preview).then(offer=>{
+    if(!offer?.keys.length||!active()||ctx.signal.aborted)return
+    const tiles=offer.keys.map(key=>{
+     const [,x,y]=key.split('/').map(Number)
+     return [x*2,y*2]
+    })
+    void ctx.send('route-warm-terminal',{z:offer.z,tiles}).catch(()=>{})
+   }).catch(()=>{})
+  }
  }
  fineFieldLoader.clearRows=routingElevation.clearRows
  fineFieldLoader.planRows=routingElevation.planRows

@@ -35,6 +35,9 @@ function routingStorage() {
  const pool = workerPool(), level = elevationTiles(pool), terrain = sharedTerrain(pool)
  if (!routingRegistered) {
   routingRegistered = true
+  pool.provideJob('route-first-fine-preview', FIRST_FINE_PREVIEW_JOB, {
+   avoidParentWorker:true,deferToDemand:true,
+  })
   pool.provideJob('route-smoothing', ROUTE_SMOOTHING_JOB, {
    avoidParentWorker: true,
    payloadTransfers: ({input}) => [input.buffer],
@@ -52,7 +55,8 @@ function routingStorage() {
   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
  }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=route-compulsory-cut-terminal-idle-release-active-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=route-compulsory-cut-first-fine-preview-release-v1', import.meta.url).href
+const FIRST_FINE_PREVIEW_JOB = new URL('./first-fine-preview-job.js?v=route-compulsory-cut-first-fine-preview-release-v1', import.meta.url).href
 const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-compulsory-cut-terminal-idle-release-active-v1', import.meta.url).href
 const ROUTE_DECODE_JOB = new URL('./routing-decode-job.js?v=route-compulsory-cut-resample-aligned-release-v1', import.meta.url).href
 const ROUTES_RESET = 1
