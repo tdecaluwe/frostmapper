@@ -1,5 +1,5 @@
 import {createElevationLoader} from './elevation.js?v=route-compulsory-cut-resample-aligned-release-v1'
-import {elevationTiles} from './elevation-level.js?v=route-compulsory-cut-resample-aligned-release-v1'
+import {elevationTiles} from './elevation-level.js?v=route-compulsory-cut-global-source-release-active-v1'
 import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-shallow-priority-main-v1'
 import {EARTH_RADIUS} from './winter-sun.js?v=scheduler-v1'
 import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=scheduler-v1'

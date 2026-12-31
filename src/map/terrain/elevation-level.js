@@ -252,6 +252,8 @@ export function elevationTiles(pool){
   pool.provide('route-warm-raw',({z,tiles},{rank=()=>0}={})=>shared.warmRouteSources(z,tiles,rank))
   pool.provide('route-warm-plan',({keys,limit,phase,readyPort},context)=>shared.warmExactPlan(keys,limit,phase,context,readyPort))
   pool.provide('route-warm-terminal',({z,tiles},ctx)=>shared.warmTerminalSources(z,tiles,ctx))
+  pool.provide('route-terminal-admissible',(_,{isCurrent=()=>true,group}={})=>
+   isCurrent()&&shared.hasSlowRouteDelivery(group))
   pool.provide('route-stream-open',(key,ctx)=>shared.openRouteStream(key,ctx))
   pool.provide('route-stream-shallow-open',(key,ctx)=>shared.openRouteStream(key,ctx,true))
   pool.provide('route-stream-close',token=>shared.closeRouteStream(token))

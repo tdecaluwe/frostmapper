@@ -9,7 +9,7 @@ import {terrainGrid, planNativeRows, MAX_TERRAIN_ZOOM, METERS_PER_PIXEL} from '.
 import {isDirect} from './cost.js?v=route-scorer-combined-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-compulsory-cut-live-both-clip-release-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
-import {collectSampleBounds, routingWindows, finalHaloPlan, collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-live-both-clip-release-v1'
+import {collectSampleBounds, routingWindows, finalHaloPlan, collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-global-source-release-active-v1'
 import {completeMaskedTerrain, isTerrainUnavailable, recoverMaskedBlocks, smoothedField} from '../terrain/terrain-field.js?v=route-compulsory-cut-resample-aligned-release-v1'
 
 const legs = new Map()

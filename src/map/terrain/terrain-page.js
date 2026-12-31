@@ -6,7 +6,7 @@
 //   ?terrainSoftware=1             allow a software WebGPU adapter (tests)
 import {terrainFields} from './terrain-field.js?v=route-compulsory-cut-resample-aligned-release-v1'
 import {createElevationLoader} from './elevation.js?v=route-compulsory-cut-resample-aligned-release-v1'
-import {elevationTiles} from './elevation-level.js?v=route-compulsory-cut-resample-aligned-release-v1'
+import {elevationTiles} from './elevation-level.js?v=route-compulsory-cut-global-source-release-active-v1'
 
 export function terrainOptions(){
  const params=new URL(location.href).searchParams,pick=(name,values)=>values.includes(params.get(name))?params.get(name):values[0]

@@ -225,6 +225,19 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   if(finer && KEEP_TERMINAL_WARM)return ()=>{
    const tiles=terminalSourceForecast(path,finer,z)
    if(tiles.length&&!ctx.signal.aborted)ctx.send('route-warm-terminal',{z,tiles}).catch(()=>{})
+   if(priorFineZoom!==14||z!==15||ctx.signal.aborted)return
+   const currentPhase=phase
+   void ctx.send('route-terminal-admissible',null).then(canWarm=>{
+    if(!canWarm||priorFineZoom!==14||phase!==currentPhase||ctx.signal.aborted)return
+    const ordinary=new Set(tiles.map(([x,y])=>sourceKeyOf(z,x,y)))
+    const selected=globalCompulsorySources(finer,z)
+     .filter(key=>!ordinary.has(key)&&load.needsSource(key)).slice(-4).reverse()
+    if(!selected.length)return
+    void ctx.send('route-warm-terminal',{z,tiles:selected.map(key=>{
+     const [,x,y]=key.split('/').map(Number)
+     return [x*2,y*2]
+    })}).catch(()=>{})
+   }).catch(()=>{})
   }
  }
  load.clearRows=()=>{
@@ -1022,3 +1035,87 @@ const KEEP_TERMINAL_WARM=true
 
 const SOURCE_BYTE_LIMIT=16*1024*1024
 const PREFIX_RESERVE=8388608
+
+const NATIVE_TILE=512
+
+// Each bit represents reachability while forbidding one native image.
+// The graph and its neighbour order are the same as the first fine search.
+function avoidingSources(grid, forbidden, candidates) {
+ const {nodes,gridIndices,indexByCell,rows,columns,start,end}=grid
+ const reachable=new Uint32Array(nodes.length)
+ const dirty=new Uint8Array(nodes.length),queue=new Int32Array(nodes.length)
+ let head=0,tail=0,length=0
+ function queueNode(node){
+  if(dirty[node])return
+  dirty[node]=1
+  queue[tail]=node
+  tail=(tail+1)%queue.length
+  length++
+ }
+ reachable[start]=(candidates&~forbidden[start])>>>0
+ queueNode(start)
+ while(length){
+  const node=queue[head]
+  head=(head+1)%queue.length
+  length--
+  dirty[node]=0
+  const nextBits=reachable[node]
+  if(!nextBits)continue
+  if(reachable[end]===candidates)break
+  const cell=gridIndices[node],col=Math.floor(cell/rows),row=cell%rows
+  for(let dc=-1;dc<=1;dc++)for(let dr=-1;dr<=1;dr++){
+   if(!(dc||dr)||col+dc<0||col+dc>=columns||row+dr<0||row+dr>=rows)continue
+   const next=indexByCell.get(cell+dc*rows+dr)
+   if(next===undefined)continue
+   const previous=reachable[next]
+   const value=(previous|(nextBits&~forbidden[next]))>>>0
+   if(value===previous)continue
+   reachable[next]=value
+   queueNode(next)
+  }
+ }
+ return (candidates&~reachable[end])>>>0
+}
+
+function deepNodeSources([lon,lat],z,emit){
+ if(!Number.isFinite(lon)||!Number.isFinite(lat)||Math.abs(lat)>85.05112878)return
+ const width=2**(z-1),size=NATIVE_TILE*width
+ const x=Math.floor((lon+180)/360*size-.5)
+ const y=Math.floor(Math.max(0,Math.min(size-1,(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*size/2-.5)))
+ const bottom=Math.min(size-1,y+1+HALO)
+ for(let row=Math.floor(Math.max(0,y-HALO)/NATIVE_TILE);row<=Math.floor(bottom/NATIVE_TILE);row++){
+  const required=Math.min(NATIVE_TILE,bottom-row*NATIVE_TILE+2)
+  if(required<=MAX_PREFIX_ROWS)continue
+  for(let col=Math.floor((x-HALO)/NATIVE_TILE);col<=Math.floor((x+1+HALO)/NATIVE_TILE);col++){
+   emit(row*width+((col+width)%width))
+  }
+ }
+}
+
+function globalCompulsorySources(grid,z){
+ const width=2**(z-1),sets=new Map(),flat=[]
+ const offsets=new Int32Array(grid.nodes.length+1)
+ for(const [node,point] of grid.nodes.entries()){
+  deepNodeSources(point,z,key=>{
+   if(!sets.has(key))sets.set(key,sets.size)
+   flat.push(sets.get(key))
+  })
+  offsets[node+1]=flat.length
+ }
+ if(sets.size>64)return []
+ const keys=[...sets.keys()],mandatory=[]
+ for(let begin=0;begin<keys.length;begin+=32){
+  const end=Math.min(keys.length,begin+32),forbidden=new Uint32Array(grid.nodes.length)
+  const mask=(0xffffffff>>>(32-(end-begin)))>>>0
+  for(let i=0;i<forbidden.length;i++)for(let k=offsets[i];k<offsets[i+1];k++){
+   const id=flat[k]
+   if(id>=begin&&id<end)forbidden[i]|=1<<(id-begin)
+  }
+  const required=avoidingSources(grid,forbidden,mask)
+  for(let index=begin;index<end;index++)if(required&(1<<(index-begin))){
+   const key=keys[index]
+   mandatory.push((z-1)+'/'+(key%width)+'/'+Math.floor(key/width))
+  }
+ }
+ return mandatory
+}
