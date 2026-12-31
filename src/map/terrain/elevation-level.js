@@ -160,15 +160,22 @@ export class ElevationTiles extends TileGraph(){
  // Terminal hints expire and use the same queue and store as demand.
  // Give the current pass time to submit demand, then start a bounded number
  // only when the download queue is empty and several slots are free.
- warmTerminalSources(z,tiles,{rank=()=>0,isCurrent=()=>true,group}={}){
-  if(!isCurrent()||!this.hasSlowRouteDelivery(group))return
+ warmTerminalSources(z,tiles,{rank=()=>0,isCurrent=()=>true,group}={},readyPort){
+  if(!isCurrent()||!this.hasSlowRouteDelivery(group)){readyPort?.close();return}
   const now=performance.now()
+  let outstanding=0
+  const settle=readyPort ? key=>{
+   if(key&&isCurrent())readyPort.postMessage(key)
+   if(--outstanding===0)readyPort.close()
+  } : undefined
   for(const [x,y] of tiles){
    if(this.terminalQueued.size>=TERMINAL_QUEUE_LIMIT)break
    const key=sourceKeyOf(z,x,y)
    if(this.graph.memory.has(key)||this.graph.pending.has(key)||this.terminalQueued.has(key))continue
-   this.terminalQueued.set(key,{ready:now+TERMINAL_GRACE_MS,expires:now+TERMINAL_LIFETIME_MS,rank,isCurrent})
+   this.terminalQueued.set(key,{ready:now+TERMINAL_GRACE_MS,expires:now+TERMINAL_LIFETIME_MS,rank,isCurrent,settle})
+   outstanding++
   }
+  if(!outstanding)readyPort?.close()
   this.pumpTerminal()
  }
  pumpTerminal(){
@@ -180,6 +187,7 @@ export class ElevationTiles extends TileGraph(){
   for(const [key,hint] of this.terminalQueued){
    if(hint.expires<=now||!hint.isCurrent()||this.graph.memory.has(key)||this.graph.pending.has(key)){
     this.terminalQueued.delete(key)
+    hint.settle?.()
     continue
    }
    if(hint.ready>now||!canStart()){
@@ -188,8 +196,14 @@ export class ElevationTiles extends TileGraph(){
    }
    this.terminalQueued.delete(key)
    this.terminalActive.add(key)
+   let ready
    this.fetchTile(key,{owner:'routing',rank:()=>hint.rank()+1000000})
-    .catch(()=>{}).finally(()=>{this.terminalActive.delete(key);this.pumpTerminal()})
+    .then(value=>{if(value?.png)ready=key})
+    .catch(()=>{}).finally(()=>{
+     this.terminalActive.delete(key)
+     hint.settle?.(ready)
+     this.pumpTerminal()
+    })
   }
   clearTimeout(this.terminalWake)
   this.terminalWake=Number.isFinite(nextWake)?setTimeout(()=>this.pumpTerminal(),Math.max(0,nextWake-now)):null
@@ -251,7 +265,7 @@ export function elevationTiles(pool){
   pool.provide('elevation-tile',({z,x,y,owner},ctx)=>shared.routedSource(z,x,y,owner,ctx))
   pool.provide('route-warm-raw',({z,tiles},{rank=()=>0}={})=>shared.warmRouteSources(z,tiles,rank))
   pool.provide('route-warm-plan',({keys,limit,phase,readyPort},context)=>shared.warmExactPlan(keys,limit,phase,context,readyPort))
-  pool.provide('route-warm-terminal',({z,tiles},ctx)=>shared.warmTerminalSources(z,tiles,ctx))
+  pool.provide('route-warm-terminal',({z,tiles,readyPort},ctx)=>shared.warmTerminalSources(z,tiles,ctx,readyPort))
   pool.provide('route-terminal-admissible',(_,{isCurrent=()=>true,group}={})=>
    isCurrent()&&shared.hasSlowRouteDelivery(group))
   pool.provide('route-stream-open',(key,ctx)=>shared.openRouteStream(key,ctx))

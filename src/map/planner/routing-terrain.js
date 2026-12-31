@@ -82,6 +82,17 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   }
   trimSources()
  }
+ const terminalDecoded=new Map()
+ let terminalPort=null
+ function closeTerminalPort(){
+  terminalPort?.close()
+  terminalPort=null
+ }
+ function clearTerminalDecoded(){
+  closeTerminalPort()
+  terminalDecoded.clear()
+ }
+ ctx.signal?.addEventListener('abort',clearTerminalDecoded,{once:true})
  const decodedWarm=new Map()
  const assignedWarm=new Set()
  let readyPort=null
@@ -139,7 +150,9 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   if (!loading) {
    const decoded=decodedWarm.get(key)
    const warmedPrefix=prefixWarm.get(key)
-   const early = prefetched.get(key)??warmedPrefix?.promise??decoded
+   const terminal=terminalDecoded.get(key)
+   const early = terminal?.promise??prefetched.get(key)??warmedPrefix?.promise??decoded
+   terminalDecoded.delete(key)
    prefetched.delete(key)
    prefixWarm.delete(key)
    decodedWarm.delete(key)
@@ -180,8 +193,12 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   if(heightRows.size>64)for(const entry of heightRows.keys())if(!heights.has(entry))heightRows.delete(entry)
   return field
  }
- load.needsSource = key => !sources.has(key) && !pending.has(key) && !prefetched.has(key) && !prefixWarm.has(key) && !decodedWarm.has(key)
- load.finishWarm=clearDecodeWarm
+ load.needsSource = key => !sources.has(key) && !pending.has(key) && !prefetched.has(key) &&
+  !prefixWarm.has(key) && !decodedWarm.has(key) && !terminalDecoded.has(key)
+ load.finishWarm=()=>{
+  clearDecodeWarm()
+  clearTerminalDecoded()
+ }
  // Start the raw lookup for known fields while their decoder jobs queue.
  load.warmRaw = (z, tiles) => {
   if (!pooled || !ctx.send || ctx.signal.aborted) return
@@ -193,7 +210,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
     if(PREFIX_WARM_LIMIT)queuePrefix(key,plannedRows.get(key))
     continue
    }
-   if(warmed.has(key)||sources.has(key)||pending.has(key)||prefetched.has(key)||decodedWarm.has(key))continue
+   if(warmed.has(key)||sources.has(key)||pending.has(key)||prefetched.has(key)||decodedWarm.has(key)||terminalDecoded.has(key))continue
    warmed.add(key)
    additions.push([x,y])
   }
@@ -233,14 +250,49 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
     const selected=globalCompulsorySources(finer,z)
      .filter(key=>!ordinary.has(key)&&load.needsSource(key)).slice(-4).reverse()
     if(!selected.length)return
-    void ctx.send('route-warm-terminal',{z,tiles:selected.map(key=>{
+    const request={z,tiles:selected.map(key=>{
      const [,x,y]=key.split('/').map(Number)
      return [x*2,y*2]
-    })}).catch(()=>{})
+    })}
+    if(!globalThis.MessageChannel){
+     void ctx.send('route-warm-terminal',request).catch(()=>{})
+     return
+    }
+    closeTerminalPort()
+    const {port1,port2}=new MessageChannel()
+    terminalPort=port1
+    const expected=new Set(selected),ready=[]
+    let running=0
+    function pump(){
+     while(terminalPort===port1&&ready.length&&running<TERMINAL_DECODE_LIMIT&&!ctx.signal.aborted){
+      const key=ready.shift()
+      if(!load.needsSource(key))continue
+      const [zoom,x,y]=key.split('/').map(Number)
+      const entry={ready:false,promise:null}
+      running++
+      entry.promise=ctx.send('route-terminal-source-decode',{z:zoom+1,x:x*2,y:y*2}).then(result=>{
+       if(result?.resolved!==key||result.pixels?.size!==512||result.pixels.validRows||
+         !(result.pixels.heights instanceof Float32Array)||result.pixels.heights.length!==512*512)return null
+       entry.ready=true
+       return result
+      }).catch(()=>null).finally(()=>{running--;pump()})
+      terminalDecoded.set(key,entry)
+     }
+    }
+    port1.onmessage=({data:key})=>{
+     if(terminalPort!==port1||!expected.delete(key))return
+     ready.push(key)
+     pump()
+    }
+    request.readyPort=port2
+    void ctx.send('route-warm-terminal',request,[port2]).catch(()=>{
+     if(terminalPort===port1)closeTerminalPort()
+    })
    }).catch(()=>{})
   }
  }
  load.clearRows=()=>{
+  clearTerminalDecoded()
   for(const key of heightRows.keys())heights.delete(key)
   heightRows.clear()
   clearDecodeWarm()
@@ -258,6 +310,12 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   clearDecodeWarm()
   const plan=pooled&&(coarse ? STREAM_COARSE&&z>=3 : z>=14) ? exact??planNativeRows(z,requests,coarse) : new Map()
   const next=new Map([...plan].filter(([,rows])=>rows<=MAX_PREFIX_ROWS))
+  if(!coarse){
+   closeTerminalPort()
+   for(const [key,entry] of terminalDecoded)
+    if(z!==15||priorFineZoom!==14||!plan.has(key)||next.has(key)||(!JOIN_TERMINAL_DECODE&&!entry.ready))
+     terminalDecoded.delete(key)
+  }
   // Reuse a decoded partial source and the same derived quadrant objects
   // when the next pass can read all its own stencils from those rows.
   for(const [coord,dep] of heightRows){
@@ -1119,3 +1177,5 @@ function globalCompulsorySources(grid,z){
  }
  return mandatory
 }
+
+const TERMINAL_DECODE_LIMIT=1,JOIN_TERMINAL_DECODE=false

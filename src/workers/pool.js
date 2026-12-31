@@ -92,14 +92,15 @@ export class WorkerPool{
  /** Answers jobs' ctx.request(topic,data) (and receives ctx.notify) on the main thread. */
  provide(topic,provider){this.providers[topic]=provider}
  /** Handles a request by queuing a child job at the parent's priority and rank. */
- provideJob(topic,module,{payloadTransfers,resultTransfers,avoidParentWorker=false}={}){
-  this.jobProviders.set(topic,{module,payloadTransfers,resultTransfers,avoidParentWorker,topic})
+ provideJob(topic,module,{payloadTransfers,resultTransfers,avoidParentWorker=false,deferToDemand=false}={}){
+  this.jobProviders.set(topic,{module,payloadTransfers,resultTransfers,avoidParentWorker,deferToDemand,topic})
  }
- async requestJob(job,worker,{module,payloadTransfers,avoidParentWorker,topic},payload){
+ async requestJob(job,worker,{module,payloadTransfers,avoidParentWorker,deferToDemand,topic},payload){
   if(!job||job.worker!==worker)throw Error('Parent job ended')
   const children=job.children??=new Set()
   const child=this.submit({module,payload,transfer:payloadTransfers?.(payload),
-   priority:PRIORITY_NAMES[job.priority],rank:()=>this.rankOf(job,true),
+   priority:PRIORITY_NAMES[deferToDemand?Math.max(job.priority,PRIORITY.prefetch):job.priority],
+   rank:()=>this.rankOf(job,true),
    avoidWorker:avoidParentWorker&&this.size>1?worker:null,routeGroup:job.id,childTopic:topic})
   if(job.worker!==worker||!this.jobs.has(job.id))child.cancel()
   else children.add(child)

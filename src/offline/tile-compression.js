@@ -1,4 +1,4 @@
-import {defaultSize,workerPool} from '../workers/pool.js?v=route-compulsory-cut-shallow-priority-main-v1'
+import {defaultSize,workerPool} from '../workers/pool.js?v=route-compulsory-cut-terminal-idle-release-active-v1'
 
 const module=new URL('./tile-compression-worker.js?v=aventi-7a5b2e9e',import.meta.url).href
 // Encoder speeds (aventi): lower is slower and gives smaller files. About

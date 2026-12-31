@@ -21,11 +21,11 @@ import {directLeg, groundDistance} from './routing.js?v=route-scorer-combined-v1
 import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=route-scorer-combined-v1'
 import {RouteList} from './route-list.js?v=route-scorer-combined-v1'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=route-scorer-combined-v1'
-import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-shallow-priority-main-v1'
-import {elevationTiles} from '../terrain/elevation-level.js?v=route-compulsory-cut-global-source-release-active-v1'
+import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-terminal-idle-release-active-v1'
+import {elevationTiles} from '../terrain/elevation-level.js?v=route-compulsory-cut-terminal-idle-release-active-v1'
 import {startInitialTerrain} from './initial-terrain-warmup.js?v=route-compulsory-cut-resample-aligned-release-v1'
 import {terrainStore} from '../terrain/terrain-field.js?v=route-compulsory-cut-resample-aligned-release-v1'
-import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=route-compulsory-cut-global-source-release-active-v1'
+import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=route-compulsory-cut-terminal-idle-release-active-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
 
 // Route planning's storage: the smoothed terrain and elevation tiles its
@@ -43,13 +43,17 @@ function routingStorage() {
   pool.provideJob('route-source-decode', ROUTE_DECODE_JOB, {
    resultTransfers: ({pixels}) => [pixels.heights.buffer],
   })
+  pool.provideJob('route-terminal-source-decode', ROUTE_DECODE_JOB, {
+   deferToDemand: true,
+   resultTransfers: ({pixels}) => [pixels.heights.buffer],
+  })
   level.setPolicy('routing', {maximum: 400})
   terrain.setPolicy('routing', {maximum: 256})
   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
  }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=route-compulsory-cut-global-source-release-active-v1', import.meta.url).href
-const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-compulsory-cut-global-source-release-active-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=route-compulsory-cut-terminal-idle-release-active-v1', import.meta.url).href
+const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-compulsory-cut-terminal-idle-release-active-v1', import.meta.url).href
 const ROUTE_DECODE_JOB = new URL('./routing-decode-job.js?v=route-compulsory-cut-resample-aligned-release-v1', import.meta.url).href
 const ROUTES_RESET = 1
 

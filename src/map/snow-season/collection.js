@@ -12,7 +12,7 @@
 //   slept) and collects their winters again.
 // - Winters stored in any tab (the tile graph announces them across tabs)
 //   are no longer missing here.
-import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-shallow-priority-main-v1'
+import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-terminal-idle-release-active-v1'
 import {chunksForExtent,CHUNK_METRES} from './chunk-grid.js?v=chunk-grid-v1'
 import {SNOW_EXTENT} from './grid.js?v=snow-serial-v6'
 import {SnowRateLimit} from './rate-limit.js?v=snow-levels-v1'
